@@ -3057,7 +3057,7 @@
     const centerGz = hasSurf ? sampleGroundSurfaceZ(surf, cx, cy, fallbackGz) : fallbackGz;
 
     const maxDim = Math.max(L, W);
-    const defaultRadius = maxDim <= 1.6 ? 2.6 : Math.min(5.0, Math.max(3.4, maxDim * 0.65));
+    const defaultRadius = maxDim <= 1.6 ? 2.8 : Math.min(7.5, Math.max(3.8, maxDim * 0.65));
     const searchRadius = Number.isFinite(Number(options.searchRadius)) && Number(options.searchRadius) > 0.5
       ? Number(options.searchRadius)
       : defaultRadius;
@@ -3229,7 +3229,8 @@
       const syw = Math.sin(yawRad);
       let insideVox = 0;
       let insidePts = 0;
-      let shellVox = 0;
+      let shellX = 0;
+      let shellY = 0;
       let haloVox = 0;
       let overheadVox = 0;
       let maxRelZ = 0;
@@ -3252,9 +3253,8 @@
             insideVox++;
             insidePts += v.count;
             if (v.relZ > maxRelZ) maxRelZ = v.relZ;
-            if (absLx >= hl - 0.35 || absLy >= hw - 0.35) {
-              shellVox++;
-            }
+            if (absLx >= hl - 0.35) shellX++;
+            if (absLy >= hw - 0.35) shellY++;
           }
         } else if ((absLx > hl + 0.10 || absLy > hw + 0.10) && v.relZ <= H + 0.45) {
           haloVox++;
@@ -3266,23 +3266,25 @@
       const dYawDeg = Math.abs(wrapAngleRad(yawRad - baseYaw)) * (180 / Math.PI);
       const score = (
         insideVox * 1.4 +
-        shellVox * 1.0 -
+        shellX * 1.15 +
+        shellY * 0.85 -
         haloVox * 0.95 -
         overheadVox * 1.6 -
         heightDiff * Math.max(1.5, insideVox * 0.12) -
         distAnchor * 0.45 -
         dYawDeg * 0.08
       );
-      return { x: tx, y: ty, yaw: yawRad, insideVox, insidePts, shellVox, score };
+      return { x: tx, y: ty, yaw: yawRad, insideVox, insidePts, shellVox: shellX + shellY, score };
     };
 
     const cB = Math.cos(baseYaw);
     const sB = Math.sin(baseYaw);
     const latRadius = Math.min(searchRadius, Math.max(2.2, W * 0.9 + 1.2));
+    const duStep = searchRadius > 5.0 ? 0.55 : 0.45;
     const coarseDegList = [-Math.min(10, maxYawSearchDeg), 0, Math.min(10, maxYawSearchDeg)];
     const coarseCandidates = [];
 
-    for (let du = -searchRadius; du <= searchRadius + 1e-6; du += 0.45) {
+    for (let du = -searchRadius; du <= searchRadius + 1e-6; du += duStep) {
       for (let dv = -latRadius; dv <= latRadius + 1e-6; dv += 0.40) {
         const tx = predX + cB * du - sB * dv;
         const ty = predY + sB * du + cB * dv;
@@ -3338,7 +3340,16 @@
       return { ok: false, reason: 'low_confidence', matchedPoints: best.insidePts, points: cuboidPoints };
     }
 
-    const cand = [best.x, best.y, cz, rx || 0, ry || 0, best.yaw, rawL, rawW, rawH];
+    const cand = [...cuboidPoints];
+    cand[0] = best.x;
+    cand[1] = best.y;
+    cand[2] = cz;
+    cand[3] = rx || 0;
+    cand[4] = ry || 0;
+    cand[5] = best.yaw;
+    cand[6] = rawL;
+    cand[7] = rawW;
+    cand[8] = rawH;
     let finalPts = cand;
     let tilted = false;
     let localRollDeg = 0;

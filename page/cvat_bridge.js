@@ -610,9 +610,21 @@
     return updated;
   }
 
+  function normalizeCuboidPointsForState(stateObj, nextPoints) {
+    const copied = Array.isArray(nextPoints) ? [...nextPoints] : [];
+    const cur = stateObj && Array.isArray(stateObj.points) ? stateObj.points : null;
+    if (cur && cur.length > copied.length) {
+      copied.push(...cur.slice(copied.length));
+    }
+    if (stateObj && stateObj.shapeType === 'cuboid' && copied.length >= 9 && copied.length < 16) {
+      while (copied.length < 16) copied.push(0);
+    }
+    return copied;
+  }
+
   async function updateCuboidPoints(store, stateObj, nextPoints) {
     if (!store || !stateObj) return false;
-    const copied = [...nextPoints];
+    const copied = normalizeCuboidPointsForState(stateObj, nextPoints);
 
     // Path 1: Official CVAT Canvas3d event ('canvas.edited' -> Canvas3DWrapperComponent.onCanvasEditDone -> onUpdateAnnotations)
     try {
@@ -669,7 +681,7 @@
     let usedSaveMethod = false;
     for (const item of updates) {
       if (!item || !item.stateObj || !Array.isArray(item.nextPoints)) continue;
-      const copied = [...item.nextPoints];
+      const copied = normalizeCuboidPointsForState(item.stateObj, item.nextPoints);
       item.stateObj.points = copied;
       if (typeof item.stateObj.save === 'function') {
         usedSaveMethod = true;

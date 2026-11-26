@@ -2354,7 +2354,7 @@ runTest('ground_snap_3d_slope_tilt_eliminates_sinking', () => {
   assert.strictEqual(flatTilt.ry, 0);
 });
 
-runTest('assisted_tracking_auto_snap_to_nearby_object', () => {
+runTest('assisted_tracking_auto_snap_to_nearby_object', async () => {
   // Sloped road terrain z(x,y) = -1.70 + 0.04*x - 0.02*y
   const pts = [];
   const gzAt = (x, y) => -1.70 + 0.04 * x - 0.02 * y;
@@ -2417,6 +2417,56 @@ runTest('assisted_tracking_auto_snap_to_nearby_object', () => {
     fallbackGroundZ: -1.70,
   });
   assert.strictEqual(emptyRes.ok, false);
+
+  // Full 16-element CVAT cuboid points preservation & long L-shape bus (12.6m x 3.1m x 3.2m) longitudinal shift +3.8m
+  const busPts = [];
+  for (let x = -12; x <= 26; x += 1.0) {
+    for (let y = -10; y <= 14; y += 1.0) busPts.push(x, y, -1.70);
+  }
+  const busCenterX = 10.8;
+  const busCenterY = 4.0;
+  // Visible L-shape: left side wall (ly = -1.52) + front bumper (lx = +6.25) across 12.6m x 3.1m x 3.2m bus
+  for (let lx = -5.8; lx <= 6.26; lx += 0.35) {
+    for (const relZ of [0.35, 1.1, 2.0, 2.95]) busPts.push(busCenterX + lx, busCenterY - 1.52, -1.70 + relZ);
+  }
+  for (let ly = -1.52; ly <= 1.52; ly += 0.35) {
+    for (const relZ of [0.35, 1.1, 2.0, 2.95]) busPts.push(busCenterX + 6.26, busCenterY + ly, -1.70 + relZ);
+  }
+  const cvat16Bus = [7.0, 4.0, -0.1, 0, 0, 0, 12.6, 3.1, 3.2, 0, 0, 0, 0, 0, 0, 0];
+  const busTrack = M.computeTrackedBoxAlignment(new Float32Array(busPts), cvat16Bus, { fallbackGroundZ: -1.70 });
+  assert.strictEqual(busTrack.ok, true);
+  assert.strictEqual(busTrack.points.length, 16, 'CVAT cuboid points array must preserve all 16 elements');
+  assert.ok(Math.hypot(busTrack.points[0] - busCenterX, busTrack.points[1] - busCenterY) < 0.35, `Long L-shape bus shift err too large: (${busTrack.points[0].toFixed(2)}, ${busTrack.points[1].toFixed(2)})`);
+
+  // cvat_bridge.js updateCuboidPoints pads/preserves 16-element cuboid array on save
+  let dispatchedPoints = null;
+  const brSb = {
+    window: null,
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    location: { hostname: 'cvat.edufun.ai', pathname: '/tasks/1/jobs/1' },
+    document: { title: 'CVAT', querySelector: () => null },
+    __CVAT3DPRO_MATH__: M,
+  };
+  brSb.window = brSb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'cvat_bridge.js'), 'utf8'), brSb);
+  const st16 = { clientID: 7, shapeType: 'cuboid', points: [0, 0, 0, 0, 0, 0, 4.5, 1.9, 1.55, 0, 0, 0, 0, 0, 0, 0] };
+  await brSb.__CVAT3DPRO_BRIDGE__.updateCuboidPoints(
+    {
+      getState: () => ({
+        annotation: {
+          job: { instance: { dimension: '3d' } },
+          player: { frame: { number: 0 } },
+          annotations: { states: [st16], activatedStateID: 7 },
+          canvas: { instance: { html: () => ({ perspective: { dispatchEvent: (e) => { dispatchedPoints = e.detail.points; } } }) } },
+        },
+      }),
+    },
+    st16,
+    [1, 2, -0.9, 0, 0, 0, 4.5, 1.9, 1.55],
+  );
+  assert.strictEqual(dispatchedPoints.length, 16, 'cvat_bridge must preserve 16-element cuboid format for CVAT schema');
 
   // Wiring check for KeyE, UI button & checkboxes
   const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
