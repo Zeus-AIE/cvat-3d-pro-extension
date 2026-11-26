@@ -2354,6 +2354,101 @@ runTest('ground_snap_3d_slope_tilt_eliminates_sinking', () => {
   assert.strictEqual(flatTilt.ry, 0);
 });
 
+runTest('ground_snap_zero_sink_on_curved_crater_ramp_and_mild_slope', () => {
+  function makeSyntheticSurf(zFn) {
+    const minX = -30;
+    const minY = -30;
+    const cellSize = 2.0;
+    const cols = 31;
+    const rows = 31;
+    const gridZ = new Float32Array(cols * rows);
+    for (let gy = 0; gy < rows; gy++) {
+      const y = minY + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const x = minX + (gx + 0.5) * cellSize;
+        gridZ[gy * cols + gx] = zFn(x, y);
+      }
+    }
+    return { ok: true, minX, minY, cellSize, cols, rows, gridZ, plane: [0, 0, -1.7], seedZ: -1.7, radius: 30 };
+  }
+
+  const busBase = [0, 0, -0.1, 0, 0, 0.25, 12.6, 3.1, 3.2];
+
+  // 1. Concave -16 cm center dip under 12.6m bus -> zero sink
+  const dipSurf = makeSyntheticSurf((x) => -1.7 + 0.004 * x * x);
+  const dipSnap = M.computeGroundSnappedPointsOnSurface(busBase, dipSurf, -1.7, 0, { avoidSink: true, tiltToSlope: true });
+  const dipPen = M.computeCuboidGroundPenetration(dipSnap.points, dipSurf, -1.7, 0, 0.03);
+  assert.strictEqual(dipPen.maxSunkM, 0);
+  assert.strictEqual(dipPen.isSunken, false);
+
+  // 2. Mild 0.30 deg slope (previously skipped by 0.35 deg deadzone) -> tilts and corners stay within 1.5cm
+  const mildSlope = Math.tan((0.30 * Math.PI) / 180);
+  const mildSurf = makeSyntheticSurf((x) => -1.7 + mildSlope * x);
+  const mildSnap = M.computeGroundSnappedPointsOnSurface(busBase, mildSurf, -1.7, 0, { avoidSink: true, tiltToSlope: true });
+  assert.strictEqual(mildSnap.tilted, true);
+  const mildPen = M.computeCuboidGroundPenetration(mildSnap.points, mildSurf, -1.7, 0, 0.03);
+  assert.strictEqual(mildPen.maxSunkM, 0);
+  const mildR = M.eulerXYZMatrix(mildSnap.points[3], mildSnap.points[4], mildSnap.points[5]);
+  for (const sx of [-6.3, 6.3]) {
+    for (const sy of [-1.55, 1.55]) {
+      const wx = mildSnap.points[0] + mildR[0][0] * sx + mildR[0][1] * sy + mildR[0][2] * (-1.6);
+      const wy = mildSnap.points[1] + mildR[1][0] * sx + mildR[1][1] * sy + mildR[1][2] * (-1.6);
+      const wz = mildSnap.points[2] + mildR[2][0] * sx + mildR[2][1] * sy + mildR[2][2] * (-1.6);
+      const gz = M.sampleGroundSurfaceZ(mildSurf, wx, wy, -1.7);
+      assert.ok(Math.abs(wz - gz) < 0.015, `Mild slope corner gap ${(wz - gz).toFixed(4)}m exceeded 1.5cm`);
+    }
+  }
+
+  // 3. Steep ramp transition (flat x < 0, +8% slope x > 0) -> tilts and zero sink
+  const rampSurf = makeSyntheticSurf((x) => -1.7 + (x > 0 ? 0.08 * x : 0));
+  const rampSnap = M.computeGroundSnappedPointsOnSurface(busBase, rampSurf, -1.7, 0, { avoidSink: true, tiltToSlope: true });
+  assert.strictEqual(rampSnap.tilted, true);
+  const rampPen = M.computeCuboidGroundPenetration(rampSnap.points, rampSurf, -1.7, 0, 0.03);
+  assert.strictEqual(rampPen.maxSunkM, 0);
+  assert.strictEqual(rampPen.isSunken, false);
+
+  // 4. Local -18 cm crater on 3% sloped road -> IRLS resists crater, recovers ~0.03 slope, zero sink
+  const craterSurf = makeSyntheticSurf((x, y) => -1.7 + 0.03 * x - 0.18 * Math.exp(-(((x + 2) ** 2) + ((y + 1) ** 2)) / 4));
+  const craterSnap = M.computeGroundSnappedPointsOnSurface(busBase, craterSurf, -1.7, 0, { avoidSink: true, tiltToSlope: true });
+  assert.strictEqual(craterSnap.tilted, true);
+  assert.ok(Math.abs(craterSnap.slopeX - 0.03) < 0.012, `Expected slopeX ~0.03, got ${craterSnap.slopeX}`);
+  const craterPen = M.computeCuboidGroundPenetration(craterSnap.points, craterSurf, -1.7, 0, 0.03);
+  assert.strictEqual(craterPen.maxSunkM, 0);
+
+  // 5. Offset +14 cm mid-edge hump at x = +2.5m: unsnapped box caught (even with corners above ground!), snapped clears everywhere vs WebGL mesh
+  const humpSurf = makeSyntheticSurf((x) => -1.7 + 0.14 * Math.exp(-(((x - 2.5) ** 2) / 6)));
+  const unsnappedBus = [0, 0, -1.7 + 1.6, 0, 0, 0, 12.6, 3.1, 3.2];
+  const unsnappedPen = M.computeCuboidGroundPenetration(unsnappedBus, humpSurf, -1.7, 0, 0.03);
+  assert.strictEqual(unsnappedPen.isSunken, true);
+  assert.ok(unsnappedPen.sunkenSegments.length > 0, 'Buried mid-edge must emit sunkenSegments');
+
+  const humpSnap = M.computeGroundSnappedPointsOnSurface(busBase, humpSurf, -1.7, 0, { avoidSink: true, tiltToSlope: true });
+  const humpPen = M.computeCuboidGroundPenetration(humpSnap.points, humpSurf, -1.7, 0, 0.03);
+  assert.strictEqual(humpPen.maxSunkM, 0);
+  assert.strictEqual(humpPen.isSunken, false);
+  const humpR = M.eulerXYZMatrix(humpSnap.points[3], humpSnap.points[4], humpSnap.points[5]);
+  for (let iu = 0; iu <= 12; iu++) {
+    const lx = -6.3 + (12.6 * iu) / 12;
+    for (let iv = 0; iv <= 6; iv++) {
+      const ly = -1.55 + (3.1 * iv) / 6;
+      const wx = humpSnap.points[0] + humpR[0][0] * lx + humpR[0][1] * ly + humpR[0][2] * (-1.6);
+      const wy = humpSnap.points[1] + humpR[1][0] * lx + humpR[1][1] * ly + humpR[1][2] * (-1.6);
+      const wz = humpSnap.points[2] + humpR[2][0] * lx + humpR[2][1] * ly + humpR[2][2] * (-1.6);
+      const meshZ = M.sampleGroundMeshZ(humpSurf, wx, wy, -1.7);
+      assert.ok(wz >= meshZ - 1e-6, `Bottom point sunk below WebGL mesh: wz=${wz.toFixed(4)} < meshZ=${meshZ.toFixed(4)}`);
+    }
+  }
+
+  // 6. tiltToSlope: false on 6% slope keeps rx=0, ry=0 AND still clears sinking completely (no +8cm cap)
+  const steepSurf = makeSyntheticSurf((x) => -1.7 + 0.06 * x);
+  const flatModeSnap = M.computeGroundSnappedPointsOnSurface(busBase, steepSurf, -1.7, 0, { avoidSink: true, tiltToSlope: false });
+  assert.strictEqual(flatModeSnap.points[3], 0);
+  assert.strictEqual(flatModeSnap.points[4], 0);
+  const flatModePen = M.computeCuboidGroundPenetration(flatModeSnap.points, steepSurf, -1.7, 0, 0.03);
+  assert.strictEqual(flatModePen.maxSunkM, 0);
+  assert.strictEqual(flatModePen.isSunken, false);
+});
+
 runTest('cvat_bridge_preserves_16_element_cuboid_format', async () => {
   // cvat_bridge.js updateCuboidPoints pads/preserves 16-element cuboid array on save
   let dispatchedPoints = null;

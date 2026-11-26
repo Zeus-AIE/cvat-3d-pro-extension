@@ -939,6 +939,37 @@
     return a + (b - a) * ty;
   }
 
+  function sampleGroundMeshZ(surface, x, y, fallbackZ = -1.73) {
+    if (!surface || !surface.ok) return fallbackZ;
+    const { minX, minY, cellSize, cols, rows, gridZ, plane } = surface;
+    const fx = (x - minX) / cellSize - 0.5;
+    const fy = (y - minY) / cellSize - 0.5;
+    if (fx < 0 || fx > cols - 1 || fy < 0 || fy > rows - 1) {
+      return plane[0] * x + plane[1] * y + plane[2];
+    }
+    const x0 = Math.min(cols - 2, Math.max(0, Math.floor(fx)));
+    const y0 = Math.min(rows - 2, Math.max(0, Math.floor(fy)));
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const z00 = gridZ[y0 * cols + x0];
+    const z10 = gridZ[y0 * cols + x0 + 1];
+    const z01 = gridZ[(y0 + 1) * cols + x0];
+    const z11 = gridZ[(y0 + 1) * cols + x0 + 1];
+    if (tx >= ty) {
+      return z00 + (z10 - z00) * tx + (z11 - z10) * ty;
+    }
+    return z00 + (z11 - z01) * tx + (z01 - z00) * ty;
+  }
+
+  function sampleUpperGroundZ(surface, x, y, fallbackZ = -1.73, zOffset = 0) {
+    const zOff = Number(zOffset) || 0;
+    if (!surface || !surface.ok) return fallbackZ + zOff;
+    return Math.max(
+      sampleGroundSurfaceZ(surface, x, y, fallbackZ),
+      sampleGroundMeshZ(surface, x, y, fallbackZ),
+    ) + zOff;
+  }
+
   function buildGroundSurfaceMeshData(surface, opts = {}) {
     if (!surface || !surface.ok) {
       return { positions: new Float32Array(0), colors: new Float32Array(0), alphas: new Float32Array(0), triangleCount: 0 };
@@ -1059,7 +1090,7 @@
       const wy = cy + R[1][0] * lx + R[1][1] * ly + R[1][2] * lz;
       const wz = cz + R[2][0] * lx + R[2][1] * ly + R[2][2] * lz;
       corners.push([wx, wy, wz]);
-      const gz = sampleGroundSurfaceZ(surface, wx, wy, fallbackGroundZ) + zOff;
+      const gz = sampleUpperGroundZ(surface, wx, wy, fallbackGroundZ, zOff);
       const sh = wz - gz;
       signedH.push(sh);
       if (sh < -tol) sunkenCornerCount++;
@@ -1067,6 +1098,27 @@
       if (sh < minSigned) {
         minSigned = sh;
         deepestPoint = [wx, wy, wz];
+      }
+    }
+
+    const absL = Math.abs(Number(l) || 0);
+    const absW = Math.abs(Number(w) || 0);
+    const nU = Math.max(5, Math.min(13, Math.ceil(Math.max(1, absL) / 1.0) + 1));
+    const nV = Math.max(3, Math.min(7, Math.ceil(Math.max(1, absW) / 1.0) + 1));
+    for (let iu = 0; iu < nU; iu++) {
+      const lx = -hl + (2 * hl * iu) / (nU - 1);
+      for (let iv = 0; iv < nV; iv++) {
+        const ly = -hw + (2 * hw * iv) / (nV - 1);
+        const wx = cx + R[0][0] * lx + R[0][1] * ly + R[0][2] * (-hh);
+        const wy = cy + R[1][0] * lx + R[1][1] * ly + R[1][2] * (-hh);
+        const wz = cz + R[2][0] * lx + R[2][1] * ly + R[2][2] * (-hh);
+        const gz = sampleUpperGroundZ(surface, wx, wy, fallbackGroundZ, zOff);
+        const sh = wz - gz;
+        if (-sh > maxSunkM) maxSunkM = -sh;
+        if (sh < minSigned) {
+          minSigned = sh;
+          deepestPoint = [wx, wy, wz];
+        }
       }
     }
 
@@ -1101,6 +1153,28 @@
         const t = hA / (hA - hB);
         const pCut = lerpPt(pA, pB, t);
         sunkenSegments.push(hA < 0 ? [pA, pCut] : [pCut, pB]);
+      }
+    }
+
+    if (sunkenSegments.length === 0) {
+      const botEdges = [[0, 1], [1, 2], [2, 3], [3, 0]];
+      const subN = 8;
+      for (let e = 0; e < botEdges.length; e++) {
+        const cA = corners[botEdges[e][0]];
+        const cB = corners[botEdges[e][1]];
+        for (let s = 0; s < subN; s++) {
+          const pA = lerpPt(cA, cB, s / subN);
+          const pB = lerpPt(cA, cB, (s + 1) / subN);
+          const hA = pA[2] - sampleUpperGroundZ(surface, pA[0], pA[1], fallbackGroundZ, zOff);
+          const hB = pB[2] - sampleUpperGroundZ(surface, pB[0], pB[1], fallbackGroundZ, zOff);
+          if (hA <= 0 && hB <= 0) {
+            sunkenSegments.push([pA, pB]);
+          } else if ((hA < 0) !== (hB < 0) && Math.abs(hA - hB) > 1e-9) {
+            const t = hA / (hA - hB);
+            const pCut = lerpPt(pA, pB, t);
+            sunkenSegments.push(hA < 0 ? [pA, pCut] : [pCut, pB]);
+          }
+        }
       }
     }
 
@@ -2402,7 +2476,53 @@
     return next;
   }
 
-  function computeGroundSlopeTiltForCuboid(cuboidPoints, surface, fallbackGroundZ = -1.73, zOffset = 0, maxTiltDeg = 12) {
+  function solveWeightedPlane3x3(dxs, dys, zs, ws) {
+    let s00 = 0; let s01 = 0; let s02 = 0;
+    let s11 = 0; let s12 = 0; let s22 = 0;
+    let b0 = 0; let b1 = 0; let b2 = 0;
+    for (let i = 0; i < zs.length; i++) {
+      const w = ws[i];
+      const x = dxs[i];
+      const y = dys[i];
+      const z = zs[i];
+      s00 += w * x * x;
+      s01 += w * x * y;
+      s02 += w * x;
+      s11 += w * y * y;
+      s12 += w * y;
+      s22 += w;
+      b0 += w * x * z;
+      b1 += w * y * z;
+      b2 += w * z;
+    }
+    const A = [
+      [s00, s01, s02, b0],
+      [s01, s11, s12, b1],
+      [s02, s12, s22, b2],
+    ];
+    for (let col = 0; col < 3; col++) {
+      let piv = col;
+      for (let r = col + 1; r < 3; r++) {
+        if (Math.abs(A[r][col]) > Math.abs(A[piv][col])) piv = r;
+      }
+      if (Math.abs(A[piv][col]) < 1e-10) return null;
+      if (piv !== col) {
+        const tmp = A[col];
+        A[col] = A[piv];
+        A[piv] = tmp;
+      }
+      const div = A[col][col];
+      for (let c = col; c < 4; c++) A[col][c] /= div;
+      for (let r = 0; r < 3; r++) {
+        if (r === col) continue;
+        const f = A[r][col];
+        for (let c = col; c < 4; c++) A[r][c] -= f * A[col][c];
+      }
+    }
+    return [A[0][3], A[1][3], A[2][3]];
+  }
+
+  function computeGroundSlopeTiltForCuboid(cuboidPoints, surface, fallbackGroundZ = -1.73, zOffset = 0, maxTiltDeg = 15) {
     const curRx = Number(cuboidPoints && cuboidPoints[3]) || 0;
     const curRy = Number(cuboidPoints && cuboidPoints[4]) || 0;
     const curRz = Number(cuboidPoints && cuboidPoints[5]) || 0;
@@ -2414,52 +2534,53 @@
     const heading = Math.hypot(R0[0][0], R0[1][0]) > 1e-6 ? Math.atan2(R0[1][0], R0[0][0]) : (Number(rz) || 0);
     const cH = Math.cos(heading);
     const sH = Math.sin(heading);
-    const sampleHL = Math.max(0.5, Math.abs(Number(l) || 0) * 0.5);
-    const sampleHW = Math.max(0.5, Math.abs(Number(w) || 0) * 0.5);
+    const absL = Math.abs(Number(l) || 0);
+    const absW = Math.abs(Number(w) || 0);
+    const sampleHL = Math.max(0.4, absL * 0.5);
+    const sampleHW = Math.max(0.4, absW * 0.5);
     const zOff = Number(zOffset) || 0;
+    const nU = Math.max(5, Math.min(13, Math.ceil(Math.max(1, absL) / 1.0) + 1));
+    const nV = Math.max(3, Math.min(7, Math.ceil(Math.max(1, absW) / 1.0) + 1));
 
     const dxs = [];
     const dys = [];
     const zs = [];
-    let meanZ = 0;
-    for (const su of [-sampleHL, 0, sampleHL]) {
-      for (const sv of [-sampleHW, 0, sampleHW]) {
+    for (let iu = 0; iu < nU; iu++) {
+      const su = -sampleHL + (2 * sampleHL * iu) / (nU - 1);
+      for (let iv = 0; iv < nV; iv++) {
+        const sv = -sampleHW + (2 * sampleHW * iv) / (nV - 1);
         const dx = cH * su - sH * sv;
         const dy = sH * su + cH * sv;
-        const gz = sampleGroundSurfaceZ(surface, cx + dx, cy + dy, fallbackGroundZ) + zOff;
+        const gz = sampleUpperGroundZ(surface, cx + dx, cy + dy, fallbackGroundZ, zOff);
         dxs.push(dx);
         dys.push(dy);
         zs.push(gz);
-        meanZ += gz;
       }
     }
-    meanZ /= zs.length;
 
-    let sxx = 0; let sxy = 0; let syy = 0; let sxz = 0; let syz = 0;
-    for (let i = 0; i < zs.length; i++) {
-      const dx = dxs[i];
-      const dy = dys[i];
-      const dz = zs[i] - meanZ;
-      sxx += dx * dx;
-      sxy += dx * dy;
-      syy += dy * dy;
-      sxz += dx * dz;
-      syz += dy * dz;
+    const ws = new Array(zs.length).fill(1.0);
+    const centerSampleZ = sampleUpperGroundZ(surface, cx, cy, fallbackGroundZ, zOff);
+    let sol = solveWeightedPlane3x3(dxs, dys, zs, ws) || [0, 0, centerSampleZ];
+    for (let iter = 0; iter < 4; iter++) {
+      const [gxCur, gyCur, c0Cur] = sol;
+      for (let i = 0; i < zs.length; i++) {
+        const r = zs[i] - (gxCur * dxs[i] + gyCur * dys[i] + c0Cur);
+        if (r >= 0) {
+          ws[i] = 1.0 + Math.min(4.0, r / 0.02);
+        } else {
+          ws[i] = 0.025 / (0.025 + (-r) * 4.0);
+        }
+      }
+      const nextSol = solveWeightedPlane3x3(dxs, dys, zs, ws);
+      if (nextSol && Number.isFinite(nextSol[0]) && Number.isFinite(nextSol[1]) && Number.isFinite(nextSol[2])) {
+        sol = nextSol;
+      }
     }
 
-    const det = sxx * syy - sxy * sxy;
-    let gx = 0;
-    let gy = 0;
-    if (det > 1e-8) {
-      gx = (sxz * syy - syz * sxy) / det;
-      gy = (sxx * syz - sxy * sxz) / det;
-    }
-    if (!Number.isFinite(gx) || !Number.isFinite(gy)) {
-      gx = 0;
-      gy = 0;
-    }
+    let gx = Number.isFinite(sol[0]) ? sol[0] : 0;
+    let gy = Number.isFinite(sol[1]) ? sol[1] : 0;
 
-    const maxSlope = Math.tan((Math.max(1, Math.min(25, Number(maxTiltDeg) || 12)) * Math.PI) / 180);
+    const maxSlope = Math.tan((Math.max(1, Math.min(25, Number(maxTiltDeg) || 15)) * Math.PI) / 180);
     const slopeMag = Math.hypot(gx, gy);
     if (slopeMag > maxSlope && slopeMag > 1e-9) {
       const scale = maxSlope / slopeMag;
@@ -2467,14 +2588,18 @@
       gy *= scale;
     }
 
-    const deadSlope = Math.tan((0.35 * Math.PI) / 180);
-    if (Math.hypot(gx, gy) < deadSlope) {
+    const slopeLong = gx * cH + gy * sH;
+    const slopeLat = -gx * sH + gy * cH;
+    const dropLong = Math.abs(slopeLong) * Math.max(0.5, absL);
+    const dropLat = Math.abs(slopeLat) * Math.max(0.5, absW);
+    const minSlopeRad = Math.tan((0.10 * Math.PI) / 180);
+    if (Math.max(dropLong, dropLat) < 0.006 && Math.hypot(gx, gy) < minSlopeRad) {
       return { tilted: false, rx: 0, ry: 0, rz: heading, slopeX: 0, slopeY: 0, localRollDeg: 0, localPitchDeg: 0 };
     }
 
     const nLen = Math.hypot(gx, gy, 1);
     const nHat = [-gx / nLen, -gy / nLen, 1 / nLen];
-    const fRaw = [cH, sH, gx * cH + gy * sH];
+    const fRaw = [cH, sH, slopeLong];
     const fLen = Math.hypot(fRaw[0], fRaw[1], fRaw[2]) || 1;
     const fHat = [fRaw[0] / fLen, fRaw[1] / fLen, fRaw[2] / fLen];
     const lHat = [
@@ -2486,8 +2611,8 @@
     const ryNew = Math.asin(Math.max(-1, Math.min(1, nHat[0])));
     const rxNew = Math.atan2(-nHat[1], nHat[2]);
     const rzNew = Math.atan2(-lHat[0], fHat[0]);
-    const localPitchDeg = Math.round((-(Math.atan(gx * cH + gy * sH) * 180) / Math.PI) * 10) / 10;
-    const localRollDeg = Math.round(((Math.atan(-gx * sH + gy * cH) * 180) / Math.PI) * 10) / 10;
+    const localPitchDeg = Math.round((-(Math.atan(slopeLong) * 180) / Math.PI) * 10) / 10;
+    const localRollDeg = Math.round(((Math.atan(slopeLat) * 180) / Math.PI) * 10) / 10;
     return {
       tilted: true,
       rx: rxNew,
@@ -2508,10 +2633,13 @@
     }
     const [cx, cy, , rx, ry, rz, l, w] = cuboidPoints;
     const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
-    const hl = Math.abs(Number(l) || 0) * 0.5;
-    const hw = Math.abs(Number(w) || 0) * 0.5;
+    const absL = Math.abs(Number(l) || 0);
+    const absW = Math.abs(Number(w) || 0);
+    const hl = absL * 0.5;
+    const hw = absW * 0.5;
     const hasSurf = Boolean(surface && surface.ok);
-    const centerGz = (hasSurf ? sampleGroundSurfaceZ(surface, cx, cy, fallbackGroundZ) : fallbackGroundZ) + zOff;
+    const centerGz = hasSurf ? sampleUpperGroundZ(surface, cx, cy, fallbackGroundZ, zOff) : (fallbackGroundZ + zOff);
+    const clearance = Number.isFinite(Number(opts.clearanceM)) ? Number(opts.clearanceM) : 0.003;
 
     let minCornerGz = Infinity;
     let maxCornerGz = -Infinity;
@@ -2521,22 +2649,40 @@
       const ly = signs[i][1] * hw;
       const wx = cx + R[0][0] * lx + R[0][1] * ly;
       const wy = cy + R[1][0] * lx + R[1][1] * ly;
-      const gz = (hasSurf ? sampleGroundSurfaceZ(surface, wx, wy, fallbackGroundZ) : fallbackGroundZ) + zOff;
+      const gz = hasSurf ? sampleUpperGroundZ(surface, wx, wy, fallbackGroundZ, zOff) : (fallbackGroundZ + zOff);
       if (gz < minCornerGz) minCornerGz = gz;
       if (gz > maxCornerGz) maxCornerGz = gz;
     }
 
+    let maxSampleGz = maxCornerGz;
+    if (hasSurf) {
+      const nU = Math.max(5, Math.min(13, Math.ceil(Math.max(1, absL) / 1.0) + 1));
+      const nV = Math.max(3, Math.min(7, Math.ceil(Math.max(1, absW) / 1.0) + 1));
+      for (let iu = 0; iu < nU; iu++) {
+        const lx = -hl + (2 * hl * iu) / (nU - 1);
+        for (let iv = 0; iv < nV; iv++) {
+          const ly = -hw + (2 * hw * iv) / (nV - 1);
+          const wx = cx + R[0][0] * lx + R[0][1] * ly;
+          const wy = cy + R[1][0] * lx + R[1][1] * ly;
+          const gz = sampleUpperGroundZ(surface, wx, wy, fallbackGroundZ, zOff);
+          if (gz > maxSampleGz) maxSampleGz = gz;
+        }
+      }
+    }
+
     const targetGroundZ = opts.avoidSink === false
       ? centerGz
-      : Math.min(centerGz + 0.08, Math.max(centerGz, maxCornerGz - 0.015));
+      : Math.max(centerGz, maxSampleGz + clearance);
     return { targetGroundZ, centerGz, minCornerGz, maxCornerGz };
   }
 
   function computeGroundSnappedPointsOnSurface(cuboidPoints, surface, fallbackGroundZ = -1.73, zOffset = 0, opts = {}) {
     const zOff = Number(zOffset) || 0;
     const hasSurf = Boolean(surface && surface.ok);
+    const clearance = Number.isFinite(Number(opts.clearanceM)) ? Number(opts.clearanceM) : 0.003;
+
     if (opts.tiltToSlope !== false && hasSurf && cuboidPoints && cuboidPoints.length >= 9) {
-      const tilt = computeGroundSlopeTiltForCuboid(cuboidPoints, surface, fallbackGroundZ, zOff, opts.maxTiltDeg || 12);
+      const tilt = computeGroundSlopeTiltForCuboid(cuboidPoints, surface, fallbackGroundZ, zOff, opts.maxTiltDeg || 15);
       const oriented = [...cuboidPoints];
       oriented[3] = tilt.rx;
       oriented[4] = tilt.ry;
@@ -2544,34 +2690,48 @@
 
       const cx = Number(oriented[0]) || 0;
       const cy = Number(oriented[1]) || 0;
-      const hl = Math.abs(Number(oriented[6]) || 0) * 0.5;
-      const hw = Math.abs(Number(oriented[7]) || 0) * 0.5;
+      const absL = Math.abs(Number(oriented[6]) || 0);
+      const absW = Math.abs(Number(oriented[7]) || 0);
+      const hl = absL * 0.5;
+      const hw = absW * 0.5;
       const hh = Math.abs(Number(oriented[8]) || 0) * 0.5;
       const R = eulerXYZMatrix(tilt.rx, tilt.ry, tilt.rz);
-      const centerGz = sampleGroundSurfaceZ(surface, cx, cy, fallbackGroundZ) + zOff;
+      const centerGz = sampleUpperGroundZ(surface, cx, cy, fallbackGroundZ, zOff);
       const centerDz = R[2][2] * (-hh);
       const centerNeedCz = centerGz - centerDz;
 
       let minCornerGz = Infinity;
       let maxCornerGz = -Infinity;
-      let maxCornerNeedCz = -Infinity;
       const signs = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
       for (let i = 0; i < 4; i++) {
         const lx = signs[i][0] * hl;
         const ly = signs[i][1] * hw;
         const wx = cx + R[0][0] * lx + R[0][1] * ly + R[0][2] * (-hh);
         const wy = cy + R[1][0] * lx + R[1][1] * ly + R[1][2] * (-hh);
-        const dz = R[2][0] * lx + R[2][1] * ly + R[2][2] * (-hh);
-        const gz = sampleGroundSurfaceZ(surface, wx, wy, fallbackGroundZ) + zOff;
-        const needCz = gz - dz;
+        const gz = sampleUpperGroundZ(surface, wx, wy, fallbackGroundZ, zOff);
         if (gz < minCornerGz) minCornerGz = gz;
         if (gz > maxCornerGz) maxCornerGz = gz;
-        if (needCz > maxCornerNeedCz) maxCornerNeedCz = needCz;
+      }
+
+      let maxSampleNeedCz = -Infinity;
+      const nU = Math.max(5, Math.min(13, Math.ceil(Math.max(1, absL) / 1.0) + 1));
+      const nV = Math.max(3, Math.min(7, Math.ceil(Math.max(1, absW) / 1.0) + 1));
+      for (let iu = 0; iu < nU; iu++) {
+        const lx = -hl + (2 * hl * iu) / (nU - 1);
+        for (let iv = 0; iv < nV; iv++) {
+          const ly = -hw + (2 * hw * iv) / (nV - 1);
+          const wx = cx + R[0][0] * lx + R[0][1] * ly + R[0][2] * (-hh);
+          const wy = cy + R[1][0] * lx + R[1][1] * ly + R[1][2] * (-hh);
+          const dz = R[2][0] * lx + R[2][1] * ly + R[2][2] * (-hh);
+          const gz = sampleUpperGroundZ(surface, wx, wy, fallbackGroundZ, zOff);
+          const needCz = gz - dz;
+          if (needCz > maxSampleNeedCz) maxSampleNeedCz = needCz;
+        }
       }
 
       const finalCz = opts.avoidSink === false
         ? centerNeedCz
-        : Math.min(centerNeedCz + 0.08, Math.max(centerNeedCz, maxCornerNeedCz - 0.005));
+        : Math.max(centerNeedCz, maxSampleNeedCz + clearance);
       oriented[2] = finalCz;
       return {
         points: oriented,
@@ -2586,6 +2746,66 @@
         localPitchDeg: tilt.localPitchDeg,
         slopeX: tilt.slopeX,
         slopeY: tilt.slopeY,
+      };
+    }
+
+    if (hasSurf && cuboidPoints && cuboidPoints.length >= 9 && opts.avoidSink !== false) {
+      const snapped = [...cuboidPoints];
+      const cx = Number(snapped[0]) || 0;
+      const cy = Number(snapped[1]) || 0;
+      const absL = Math.abs(Number(snapped[6]) || 0);
+      const absW = Math.abs(Number(snapped[7]) || 0);
+      const hl = absL * 0.5;
+      const hw = absW * 0.5;
+      const hh = Math.abs(Number(snapped[8]) || 0) * 0.5;
+      const R = eulerXYZMatrix(snapped[3] || 0, snapped[4] || 0, snapped[5] || 0);
+      const centerGz = sampleUpperGroundZ(surface, cx, cy, fallbackGroundZ, zOff);
+      const centerNeedCz = centerGz - R[2][2] * (-hh);
+
+      let minCornerGz = Infinity;
+      let maxCornerGz = -Infinity;
+      const signs = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+      for (let i = 0; i < 4; i++) {
+        const lx = signs[i][0] * hl;
+        const ly = signs[i][1] * hw;
+        const wx = cx + R[0][0] * lx + R[0][1] * ly + R[0][2] * (-hh);
+        const wy = cy + R[1][0] * lx + R[1][1] * ly + R[1][2] * (-hh);
+        const gz = sampleUpperGroundZ(surface, wx, wy, fallbackGroundZ, zOff);
+        if (gz < minCornerGz) minCornerGz = gz;
+        if (gz > maxCornerGz) maxCornerGz = gz;
+      }
+
+      let maxSampleNeedCz = -Infinity;
+      const nU = Math.max(5, Math.min(13, Math.ceil(Math.max(1, absL) / 1.0) + 1));
+      const nV = Math.max(3, Math.min(7, Math.ceil(Math.max(1, absW) / 1.0) + 1));
+      for (let iu = 0; iu < nU; iu++) {
+        const lx = -hl + (2 * hl * iu) / (nU - 1);
+        for (let iv = 0; iv < nV; iv++) {
+          const ly = -hw + (2 * hw * iv) / (nV - 1);
+          const wx = cx + R[0][0] * lx + R[0][1] * ly + R[0][2] * (-hh);
+          const wy = cy + R[1][0] * lx + R[1][1] * ly + R[1][2] * (-hh);
+          const dz = R[2][0] * lx + R[2][1] * ly + R[2][2] * (-hh);
+          const gz = sampleUpperGroundZ(surface, wx, wy, fallbackGroundZ, zOff);
+          const needCz = gz - dz;
+          if (needCz > maxSampleNeedCz) maxSampleNeedCz = needCz;
+        }
+      }
+
+      const finalCz = Math.max(centerNeedCz, maxSampleNeedCz + clearance);
+      snapped[2] = finalCz;
+      return {
+        points: snapped,
+        groundZ: centerGz,
+        targetGroundZ: centerGz,
+        centerGz,
+        minCornerGz,
+        maxCornerGz,
+        deltaZ: finalCz - (Number(cuboidPoints[2]) || 0),
+        tilted: false,
+        localRollDeg: 0,
+        localPitchDeg: 0,
+        slopeX: 0,
+        slopeY: 0,
       };
     }
 
@@ -3586,6 +3806,7 @@
     buildGroundSurfaceModel,
     getCachedGroundSurface,
     sampleGroundSurfaceZ,
+    sampleGroundMeshZ,
     buildGroundSurfaceMeshData,
     computeCuboidGroundPenetration,
     estimateGroundZ,
