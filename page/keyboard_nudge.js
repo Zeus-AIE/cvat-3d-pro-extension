@@ -175,6 +175,16 @@
       return;
     }
 
+    if (event.code === 'KeyA' && !event.altKey && smart && typeof smart.snapSelectedLCorner === 'function') {
+      const rt = B.get3DRuntime(activeStore);
+      if (rt && (event.shiftKey || rt.activatedStateID !== null)) {
+        event.preventDefault();
+        event.stopPropagation();
+        await smart.snapSelectedLCorner(Boolean(event.shiftKey));
+      }
+      return;
+    }
+
     if (event.code === 'KeyW' && !event.altKey && smart) {
       event.preventDefault();
       event.stopPropagation();

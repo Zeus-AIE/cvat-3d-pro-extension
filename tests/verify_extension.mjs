@@ -2494,6 +2494,109 @@ runTest('cvat_bridge_preserves_16_element_cuboid_format', async () => {
   assert.ok(!smartSrc.includes('trackSnapSelectedBox') && !smartSrc.includes('scheduleAutoTrackForFrame'));
 });
 
+runTest('lshape_corner_snap_for_sparse_tracking_cuboids', () => {
+  const wrapRad = (a) => {
+    let x = Number(a) || 0;
+    while (x > Math.PI) x -= Math.PI * 2;
+    while (x < -Math.PI) x += Math.PI * 2;
+    return x;
+  };
+  const makeRoadPts = (zFn) => {
+    const out = [];
+    for (let x = -20; x <= 35; x += 1.2) {
+      for (let y = -15; y <= 20; y += 1.2) out.push(x, y, zFn(x, y));
+    }
+    return out;
+  };
+
+  // 1. Sparse 18-pt 12.6x3.2x3.0 bus L-corner + concrete barrier + overhead tree branch + 4% slope
+  const busRoad = makeRoadPts((x) => -1.7 + 0.04 * x);
+  const trueX = 18.5;
+  const trueY = 5.25;
+  const trueYaw = (13 * Math.PI) / 180;
+  const cT = Math.cos(trueYaw);
+  const sT = Math.sin(trueYaw);
+  for (let i = 0; i < 12; i++) {
+    const ly = -1.55 + (3.0 * i) / 11;
+    busRoad.push(trueX + cT * (-6.28) - sT * ly, trueY + sT * (-6.28) + cT * ly, -1.7 + 0.04 * trueX + 0.65);
+  }
+  for (let i = 1; i <= 6; i++) {
+    const lx = -6.2 + i * 0.95;
+    busRoad.push(trueX + cT * lx - sT * (-1.58), trueY + sT * lx + cT * (-1.58), -1.7 + 0.04 * trueX + 0.65);
+  }
+  // Adjacent concrete barrier 1.0m to side + overhead tree branch -> must be excluded
+  for (let lx = -6; lx <= 6; lx += 0.4) {
+    busRoad.push(trueX + cT * lx - sT * (-2.6), trueY + sT * lx + cT * (-2.6), -1.7 + 0.04 * trueX + 0.55);
+  }
+  busRoad.push(trueX, trueY, -1.7 + 0.04 * trueX + 3.6);
+
+  const oldBus16 = [
+    trueX - Math.cos(trueYaw) * 3.5 + Math.sin(trueYaw) * 0.25,
+    trueY - Math.sin(trueYaw) * 3.5 - Math.cos(trueYaw) * 0.25,
+    -0.2,
+    0,
+    0,
+    (10 * Math.PI) / 180,
+    12.6,
+    3.2,
+    3.0,
+    0, 0, 0, 0, 0, 0, 0,
+  ];
+  const busRes = M.computeLShapeCornerSnap(new Float32Array(busRoad), oldBus16, { fallbackGroundZ: -1.7 });
+  assert.strictEqual(busRes.ok, true);
+  assert.strictEqual(busRes.mode, 'L-corner');
+  assert.strictEqual(busRes.points.length, 16);
+  assert.deepStrictEqual(busRes.points.slice(6, 9), [12.6, 3.2, 3.0]);
+  assert.ok(Math.hypot(busRes.points[0] - trueX, busRes.points[1] - trueY) < 0.05);
+  assert.ok(Math.abs(wrapRad(busRes.points[5] - trueYaw)) * (180 / Math.PI) < 0.5);
+  assert.strictEqual(busRes.tilted, true);
+
+  // 2. Grazing-angle fast car partially outside old box on 4% slope -> < 5cm error & < 0.5deg yaw error
+  const carRoad = makeRoadPts((x) => -1.7 + 0.04 * x);
+  const cX = 14.2;
+  const cY = 4.6;
+  const cYaw = (18 * Math.PI) / 180;
+  const cC = Math.cos(cYaw);
+  const cS = Math.sin(cYaw);
+  for (let ly = -0.92; ly <= 0.92; ly += 0.25) {
+    carRoad.push(cX + cC * (-2.23) - cS * ly, cY + cS * (-2.23) + cC * ly, -1.7 + 0.04 * cX + 0.6);
+  }
+  for (let lx = -2.1; lx <= 2.1; lx += 0.35) {
+    carRoad.push(cX + cC * lx - cS * (-0.93), cY + cS * lx + cC * (-0.93), -1.7 + 0.04 * cX + 0.6);
+  }
+  const carRes = M.computeLShapeCornerSnap(
+    new Float32Array(carRoad),
+    [11.0, 4.0, -0.9, 0, 0, (10 * Math.PI) / 180, 4.5, 1.9, 1.55],
+    { fallbackGroundZ: -1.7 },
+  );
+  assert.strictEqual(carRes.ok, true);
+  assert.strictEqual(carRes.mode, 'L-corner');
+  assert.ok(Math.hypot(carRes.points[0] - cX, carRes.points[1] - cY) < 0.05);
+  assert.ok(Math.abs(wrapRad(carRes.points[5] - cYaw)) * (180 / Math.PI) < 0.5);
+
+  // 3. Car moved completely out of old box with neighboring annotated car behind masked via otherCuboids
+  const outRoad = makeRoadPts(() => -1.7);
+  for (let ly = -0.92; ly <= 0.92; ly += 0.25) outRoad.push(15.8 - 2.23, 3.5 + ly, -1.1);
+  for (let lx = -2.1; lx <= 1.8; lx += 0.35) outRoad.push(15.8 + lx, 3.5 - 0.93, -1.1);
+  const otherCar = [8.0, 3.5, -0.9, 0, 0, 0, 4.5, 1.9, 1.55];
+  for (let ly = -0.9; ly <= 0.9; ly += 0.3) outRoad.push(5.8, 3.5 + ly, -1.1);
+  const outRes = M.computeLShapeCornerSnap(
+    new Float32Array(outRoad),
+    [12.0, 3.5, -0.9, 0, 0, 0, 4.5, 1.9, 1.55],
+    { fallbackGroundZ: -1.7, otherCuboids: [otherCar] },
+  );
+  assert.strictEqual(outRes.ok, true);
+  assert.ok(Math.hypot(outRes.points[0] - 15.8, outRes.points[1] - 3.5) < 0.08);
+
+  // 4. Wiring checks for KeyA, dock button & smart_tools
+  const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const smartSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'smart_tools.js'), 'utf8');
+  assert.ok(nudgeSrc.includes("event.code === 'KeyA'") && nudgeSrc.includes('snapSelectedLCorner'));
+  assert.ok(panelSrc.includes("'⌜ Khớp L'") && panelSrc.includes("'A'"));
+  assert.ok(smartSrc.includes('computeLShapeCornerSnap') && smartSrc.includes('snapSelectedLCorner'));
+});
+
 runTest('realtime_2d_camera_switch_resize_per_cam_and_hover', () => {
   // 1. Per-camera offset sanitization & clamping
   const sCam = M.sanitizeSettings({

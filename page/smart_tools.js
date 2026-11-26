@@ -140,6 +140,112 @@
     return true;
   }
 
+  async function snapSelectedLCorner(allOnFrame = false) {
+    if (!activeStore) return 0;
+    const rt = B.get3DRuntime(activeStore);
+    if (!rt) return 0;
+    const { positions, rawGroundZ, zOffset, settings } = getPositionsAndGround(rt);
+    if (!positions || positions.length < 3) {
+      setToast('Chưa có point cloud để Khớp L (A)', 'warn');
+      return 0;
+    }
+
+    const mutableAll = (rt.states || []).filter(
+      (s) => s && s.shapeType === 'cuboid' && !s.lock && !s.hidden && !s.outside && !s.pinned && s.points && s.points.length >= 9,
+    );
+    const targets = allOnFrame ? mutableAll : [getSelectedMutableState(rt)].filter(Boolean);
+    if (!targets.length) {
+      setToast(allOnFrame ? 'Không có cuboid hợp lệ trên frame' : 'Chọn 1 cuboid trước khi ⌜ Khớp L (A)', 'warn');
+      return 0;
+    }
+
+    const liveById = new Map(
+      B.getCuboidsWithLiveTransforms(activeStore, rt.canvasInstance)
+        .filter((c) => c && c.clientID !== null && c.points && c.points.length >= 9)
+        .map((c) => [c.clientID, c.points]),
+    );
+    const effectivePtsById = new Map();
+    for (const s of rt.states || []) {
+      if (!s || s.shapeType !== 'cuboid' || s.hidden || s.outside) continue;
+      const p = liveById.get(s.clientID) || s.points;
+      if (p && p.length >= 9) effectivePtsById.set(s.clientID, [...p]);
+    }
+
+    const updates = [];
+    let lastSnap = null;
+    for (const st of targets) {
+      const basePts = liveById.get(st.clientID) || st.points;
+      if (!basePts || basePts.length < 9) continue;
+      const otherCuboids = [];
+      for (const [oid, oPts] of effectivePtsById.entries()) {
+        if (oid !== st.clientID) otherCuboids.push(oPts);
+      }
+      const res = M.computeLShapeCornerSnap(positions, basePts, {
+        fallbackGroundZ: rawGroundZ,
+        groundZOffset: zOffset,
+        otherCuboids,
+        autoGround: settings.autoGroundOnFit !== false,
+        tiltToSlope: settings.tiltBoxToGround !== false,
+      });
+      if (res.ok) {
+        lastSnap = res;
+        effectivePtsById.set(st.clientID, res.points);
+        const moved = Math.hypot(
+          res.points[0] - basePts[0],
+          res.points[1] - basePts[1],
+          res.points[2] - basePts[2],
+        );
+        const yawChg = Math.abs(res.deltaYawDeg)
+          + Math.abs((res.points[3] || 0) - (basePts[3] || 0)) * 57.3
+          + Math.abs((res.points[4] || 0) - (basePts[4] || 0)) * 57.3;
+        if (moved >= 0.01 || yawChg >= 0.2) {
+          updates.push({ stateObj: st, nextPoints: res.points });
+        }
+      }
+    }
+
+    if (!updates.length) {
+      if (targets.length === 1) {
+        setToast(
+          lastSnap && lastSnap.ok
+            ? `⌜ Box #${targets[0].clientID} đã khớp sát góc L (${lastSnap.pointCount} pts)`
+            : `⌜ Chưa đủ điểm rõ ràng quanh box #${targets[0].clientID} (cần >=3 điểm)`,
+          lastSnap && lastSnap.ok ? 'ok' : 'warn',
+        );
+      } else {
+        setToast('⌜ Toàn bộ box trên frame đã khớp sát', 'info');
+      }
+      return 0;
+    }
+
+    let saved = 0;
+    if (updates.length > 1 && typeof B.updateCuboidsPointsBatch === 'function') {
+      saved = await B.updateCuboidsPointsBatch(activeStore, updates);
+    } else {
+      for (const item of updates) {
+        if (await B.updateCuboidPoints(activeStore, item.stateObj, item.nextPoints)) saved++;
+      }
+    }
+    if (window.__CVAT3DPRO_PROJ2D__) {
+      if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
+      else window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    }
+
+    if (saved > 0) {
+      if (updates.length === 1 && lastSnap) {
+        const yawSign = lastSnap.deltaYawDeg >= 0 ? '+' : '';
+        const modeTxt = lastSnap.mode === 'bumper' ? 'mặt đầu/đuôi' : (lastSnap.mode === 'side' ? 'mặt hông' : 'góc L');
+        setToast(
+          `⌜ Khớp ${modeTxt} #${updates[0].stateObj.clientID}: dịch ${lastSnap.shiftM.toFixed(2)}m, ΔYaw ${yawSign}${lastSnap.deltaYawDeg.toFixed(1)}° (${lastSnap.pointCount} pts)`,
+          'ok',
+        );
+      } else {
+        setToast(`⌜ Đã khớp góc L cho ${saved}/${targets.length} box trên frame`, 'ok');
+      }
+    }
+    return saved;
+  }
+
   async function applyPriorSize(allOnFrame = false) {
     if (!activeStore) return 0;
     const rt = B.get3DRuntime(activeStore);
@@ -550,6 +656,7 @@
     handleStoreChangeForAutoOrient,
     fitSelectedBox,
     alignSelectedYaw,
+    snapSelectedLCorner,
     rotateSelectedYawByDeg,
     captureNewBoxYawFromSelected,
     applyNewBoxYawToSelected,

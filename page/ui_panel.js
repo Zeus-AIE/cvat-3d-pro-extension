@@ -604,7 +604,7 @@
       }
       grid.appendChild(makeChk('Box points', 'highlightBoxPoints', 'Tô sáng & phóng to điểm LiDAR bên trong cuboid'));
       grid.appendChild(makeChk('Nền đất giả', 'showGroundPlane', 'Dựng lớp mặt đất mờ 3D từ các điểm LiDAR thấp nhất để căn đáy box chuẩn xác (Phím Z)'));
-      grid.appendChild(makeChk('Nghiêng theo dốc', 'tiltBoxToGround', 'Tự nghiêng góc Roll/Pitch hộp theo độ dốc mặt đường khi bám đất (B), Fit (T) hoặc Prior (W)'));
+      grid.appendChild(makeChk('Nghiêng theo dốc', 'tiltBoxToGround', 'Tự nghiêng góc Roll/Pitch hộp theo độ dốc mặt đường khi bám đất (B), Fit (T), Prior (W) hoặc Khớp L (A)'));
       grid.appendChild(makeChk('Báo lún đất', 'highlightSunkenBoxes', 'Tô đỏ/cam & viền nét đứt phần cuboid bị lún xuống dưới mặt đất đường (> 3 cm)'));
       grid.appendChild(makeChk('Khóa trục X/Y/Z', 'showAxisGizmo', 'Hiện mũi tên kéo khóa riêng trục X / Y / Z trên khung Top / Side / Front (giữ Shift để chỉnh siêu mịn, double-click Z để hạ sát đất)'));
       grid.appendChild(makeChk('Box L×W×H', 'showDimensionsOnBox', 'Hiện kích thước Dài×Rộng×Cao trên cuboid 3D'));
@@ -986,6 +986,12 @@
     dock.append(
       mkBtn('⊹ Fit', 'T', 'Tự co giãn sát cụm điểm LiDAR & bám đất (Phím T)', () => smart && smart.fitSelectedBox()),
       mkBtn('⌖ Yaw', 'Y', 'Tự xoay góc Yaw L-shape bám cạnh xe/tường (Phím Y)', () => smart && smart.alignSelectedYaw()),
+      mkBtn(
+        '⌜ Khớp L',
+        'A',
+        'Tự đặt box cố định L×W×H khớp sát góc chữ L (đầu/đuôi + hông xe) & bám đất khi tracking (Phím A · Shift+A / Shift+Click = cả frame)',
+        (e) => smart && smart.snapSelectedLCorner(Boolean(e.shiftKey)),
+      ),
       mkBtn(
         '↓ Đất',
         'B',
