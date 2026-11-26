@@ -38,7 +38,7 @@
       if (inp.files && inp.files.length && window.__CVAT3DPRO_PROJ2D__) {
         const res = await window.__CVAT3DPRO_PROJ2D__.importCalibFiles(inp.files);
         if (!res) {
-          window.alert('Không đọc được file calib.json (cần chuẩn VinFast calib.json hoặc file JSON chứa T/K/D).');
+          window.alert('Không đọc được file calib.json (cần chuẩn { cameras: { T, K, D } } hoặc { calib: { cam_to_velo, cam_intrinsic } }).');
         }
         rerenderPanels();
       }
@@ -201,8 +201,8 @@
       const calibBtn = document.createElement('button');
       calibBtn.type = 'button';
       calibBtn.className = 'cvat3dpro-tag-btn';
-      calibBtn.title = 'Nạp 1 hoặc nhiều file calib.json (VD: sequence_01/calib.json) để chiếu 3D→2D offline';
-      calibBtn.textContent = '📂 calib.json';
+      calibBtn.title = 'Nạp 1 hoặc nhiều file calib.json để chiếu 3D→2D offline';
+      calibBtn.textContent = '↑ calib.json';
       calibBtn.addEventListener('click', () => ensureHiddenFileInput().click());
       calLeft.appendChild(calibBtn);
 
@@ -232,7 +232,7 @@
 
       const hint = document.createElement('div');
       hint.className = 'cvat3dpro-hint-txt';
-      hint.textContent = 'cvat.edufun.ai đã có chiếu 2D sẵn. Nạp calib.json chỉ cần cho CVAT stock / app.cvat.ai.';
+      hint.textContent = 'Nạp file calib.json hoặc chạy tools/calib_server.py để bật chiếu khung 3D lên ảnh camera 2D.';
       root.appendChild(hint);
     } else {
       // Tab 1 (Default): Clean Display & Visibility Controls using compact <select> dropdowns
@@ -693,7 +693,7 @@
         return b;
       };
       yawRow2.append(
-        mkYawAction('🎯 Lấy góc', 'Lấy góc Yaw của box đang chọn làm hướng mặc định khi tạo box mới', () => smart && smart.captureNewBoxYawFromSelected()),
+        mkYawAction('⌖ Lấy góc', 'Lấy góc Yaw của box đang chọn làm hướng mặc định khi tạo box mới', () => smart && smart.captureNewBoxYawFromSelected()),
         mkYawAction('↺ -90°', 'Xoay box đang chọn -90° (Alt+R · Shift+Click = cả frame)', (e) => smart && smart.rotateSelectedYawByDeg(-90, Boolean(e.shiftKey))),
         mkYawAction('↻ +90°', 'Xoay box đang chọn +90° (Shift+R · Shift+Click = cả frame)', (e) => smart && smart.rotateSelectedYawByDeg(90, Boolean(e.shiftKey))),
         mkYawAction('Áp góc', 'Xoay box đang chọn về đúng góc Hướng tạo mới đang cấu hình', () => smart && smart.applyNewBoxYawToSelected()),
@@ -856,16 +856,16 @@
     };
 
     dock.append(
-      mkBtn('🎯 Fit', 'T', 'Tự co giãn sát cụm điểm LiDAR & bám đất (Phím T)', () => smart && smart.fitSelectedBox()),
-      mkBtn('🧭 Yaw', 'Y', 'Tự xoay góc Yaw L-shape bám cạnh xe/tường (Phím Y)', () => smart && smart.alignSelectedYaw()),
+      mkBtn('⊹ Fit', 'T', 'Tự co giãn sát cụm điểm LiDAR & bám đất (Phím T)', () => smart && smart.fitSelectedBox()),
+      mkBtn('⌖ Yaw', 'Y', 'Tự xoay góc Yaw L-shape bám cạnh xe/tường (Phím Y)', () => smart && smart.alignSelectedYaw()),
       mkBtn(
-        '⬇ Đất',
+        '↓ Đất',
         'B',
         'Đưa đáy box sát mặt đất giả — xóa cảnh báo lún (Phím B · Shift+Click = cả frame)',
         (e) => window.dispatchEvent(new CustomEvent('cvat:3d-snap-ground', { detail: { all: Boolean(e.shiftKey) } })),
       ),
       mkBtn(
-        '🌐 Nền',
+        '⊞ Nền',
         'Z',
         'Bật/tắt lớp mặt đất giả mờ dựng từ các điểm LiDAR thấp nhất (Phím Z)',
         () => {
@@ -874,8 +874,8 @@
           if (smart && typeof smart.notifyToast === 'function') {
             smart.notifyToast(
               nextOn
-                ? '🌐 Nền mặt đất giả: BẬT (kéo Mờ / Z+ ở bảng phải)'
-                : '🌐 Nền mặt đất giả: TẮT',
+                ? '⊞ Nền mặt đất giả: BẬT (kéo Mờ / Z+ ở bảng phải)'
+                : '⊞ Nền mặt đất giả: TẮT',
               'info',
             );
           }
@@ -892,20 +892,20 @@
     const warnLimit = s.highlightOutOfRangeM || 50;
     dock.append(
       mkBtn(
-        '📐 Prior',
+        '◫ Prior',
         'W',
         'Áp kích thước L×W×H chuẩn theo class (Phím W · Shift+W / Shift+Click = cả frame)',
         (e) => smart && smart.applyPriorSize(Boolean(e.shiftKey)),
       ),
       mkBtn(
-        '🔗 Track',
+        '⇄ Track',
         'S',
         'Đồng bộ L×W×H cho toàn bộ keyframe cùng Tracking ID (Phím S · Shift+Click / Shift+S: nhập ID hoặc ID L W H)',
         (e) => smart && smart.syncTrackDimensions({ promptForId: Boolean(e.shiftKey) }),
       ),
-      mkBtn('⚡ QA', 'Q', 'Nhảy tới box nghi lỗi: Trống / Bay / Chìm / Chồng / Ngoài tầm (Phím Q)', () => smart && smart.jumpNextQAIssue()),
+      mkBtn('✓ QA', 'Q', 'Nhảy tới box nghi lỗi: Trống / Bay / Chìm / Chồng / Ngoài tầm (Phím Q)', () => smart && smart.jumpNextQAIssue()),
       mkBtn(
-        `🗑 >${warnLimit}m`,
+        `✕ >${warnLimit}m`,
         '',
         `Xóa các cuboid vượt >${warnLimit}m trên frame hiện tại (có xác nhận)`,
         () => smart && smart.deleteOutOfRangeBoxes(),
@@ -1086,7 +1086,7 @@
       fab = document.createElement('button');
       fab.type = 'button';
       fab.className = 'cvat3dpro-fab';
-      fab.textContent = '3D Pro ⚙';
+      fab.textContent = '3D Pro';
       fab.title = 'Mở nhanh bảng CVAT 3D Pro';
       fab.setAttribute('aria-label', 'Mở nhanh bảng CVAT 3D Pro');
       fab.addEventListener('click', () => {

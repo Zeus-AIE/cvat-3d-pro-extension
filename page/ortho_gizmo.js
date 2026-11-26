@@ -228,6 +228,7 @@
     dragState.snappedToGround = snapped;
     dragState.currentPoints = nextPts;
     B.previewCuboidPositionLive(activeStore, dragState.clientID, nextPts[0], nextPts[1], nextPts[2]);
+    if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
   }
 
   async function onDragEnd(ev) {
@@ -255,7 +256,7 @@
         const deltaSigned = (fin.currentPoints[fin.axisKey === 'z' ? 2 : 0] - fin.startPoints[fin.axisKey === 'z' ? 2 : 0]);
         const dShown = fin.axisKey === 'z' ? deltaSigned : fin.accumMeters;
         const msg = fin.snappedToGround
-          ? `✥ Khóa trục Z: ${dShown >= 0 ? '+' : ''}${dShown.toFixed(3)}m · 🧲 Sát nền đất`
+          ? `✥ Khóa trục Z: ${dShown >= 0 ? '+' : ''}${dShown.toFixed(3)}m · ⊥ Sát nền đất`
           : `✥ Khóa trục ${fin.axisKey.toUpperCase()}: ${dShown >= 0 ? '+' : ''}${dShown.toFixed(3)}m`;
         smart.notifyToast(msg, fin.snappedToGround ? 'ok' : 'info', 2400);
       }

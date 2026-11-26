@@ -1,8 +1,8 @@
 /* 3D -> 2D Camera Context Image Projection Overlay Module (MAIN world)
- * - Exact 0px bounding alignment over origCanvas via offsetLeft/offsetTop/offsetWidth/offsetHeight
+ * - Exact pixel-aligned projection over CVAT Context Image & Gallery thumbnails
  * - Syncs Selected 2D with CVAT host's 'Project selected cuboid only' checkbox when present
  * - Supports offline uploaded calib.json OR optional http://127.0.0.1:5055/api/vf3d/calib
- * - Click-to-select 3D cuboid from 2D camera view
+ * - Live 60 FPS sync during 3D/ortho drags, viewport resize & live-preview events
  */
 (() => {
   const M = window.__CVAT3DPRO_MATH__;
@@ -21,12 +21,17 @@
   let rafSyncPending = false;
   let currentStore = null;
   let boundAppearanceListener = false;
+  let boundLiveListeners = false;
+  let lastActiveMode = '3d+2d';
   const isDisabledOnHost = () => typeof B.isCvatOnlineHost === 'function' && B.isCvatOnlineHost();
 
   function getProjMode() {
     try {
       const m = window.localStorage.getItem(PROJ_MODE_KEY);
-      if (MODE_ORDER.includes(m)) return m;
+      if (MODE_ORDER.includes(m)) {
+        if (m !== 'off') lastActiveMode = m;
+        return m;
+      }
     } catch {
       // ignore
     }
@@ -34,6 +39,9 @@
   }
 
   function setProjMode(mode) {
+    if (mode !== 'off' && MODE_ORDER.includes(mode)) {
+      lastActiveMode = mode;
+    }
     try {
       window.localStorage.setItem(PROJ_MODE_KEY, mode);
     } catch {
@@ -46,6 +54,13 @@
   function cycleProjMode() {
     const cur = getProjMode();
     const next = MODE_ORDER[(MODE_ORDER.indexOf(cur) + 1) % MODE_ORDER.length];
+    setProjMode(next);
+    return next;
+  }
+
+  function toggleProjMode() {
+    const cur = getProjMode();
+    const next = cur === 'off' ? (lastActiveMode || '3d+2d') : 'off';
     setProjMode(next);
     return next;
   }
@@ -94,28 +109,32 @@
     return p;
   }
 
-  function detectCamKeyForWrapper(wrapper) {
-    const card = wrapper.closest('.cvat-context-image-wrapper') || wrapper;
-    const header = card.querySelector('.cvat-context-image-header, [class*="header"], .ant-typography');
+  function detectCamKeyForCard(card, camsMap, isGallery = false) {
+    const target = isGallery
+      ? card
+      : (card.closest('.cvat-context-image-wrapper') || card);
+    const header = isGallery
+      ? target.querySelector('.cvat-context-image-gallery-item-name, .ant-typography')
+      : target.querySelector('.cvat-context-image-header, [class*="header"], .ant-typography');
     if (header) {
-      const k = M.extractCameraKey(header.textContent);
+      const k = M.extractCameraKey(header.textContent, camsMap);
       if (k) return k;
     }
-    for (const k of Object.keys(card)) {
+    for (const k of Object.keys(target)) {
       if (k.startsWith('__reactFiber$')) {
-        let f = card[k];
+        let f = target[k];
         let depth = 0;
         while (f && depth < 12) {
           depth++;
-          const txt = f.memoizedProps && (f.memoizedProps.title || f.memoizedProps.children);
+          const txt = f.memoizedProps && (f.memoizedProps.title || f.memoizedProps.name || f.memoizedProps.children);
           if (typeof txt === 'string') {
-            const ck = M.extractCameraKey(txt);
+            const ck = M.extractCameraKey(txt, camsMap);
             if (ck) return ck;
           }
           let ms = f.memoizedState;
           while (ms) {
             if (typeof ms.memoizedState === 'string') {
-              const ck = M.extractCameraKey(ms.memoizedState);
+              const ck = M.extractCameraKey(ms.memoizedState, camsMap);
               if (ck) return ck;
             }
             ms = ms.next;
@@ -124,7 +143,7 @@
         }
       }
     }
-    return M.extractCameraKey(card.textContent);
+    return M.extractCameraKey(target.textContent, camsMap);
   }
 
   function syncOverlayBounds(origCanvas, overlay) {
@@ -158,7 +177,20 @@
     }
   }
 
-  function ensureOverlayForContextCanvas(origCanvas, wrapper) {
+  function syncHeaderControlLabels(mode) {
+    const isActive = mode !== 'off';
+    document.querySelectorAll('.cvat3dpro-proj-toggle').forEach((btn) => {
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-pressed', String(isActive));
+      btn.title = isActive ? 'Tạm ẩn chiếu 3D→2D' : 'Hiện lại chiếu 3D→2D';
+    });
+    document.querySelectorAll('.cvat3dpro-proj-btn').forEach((btn) => {
+      btn.classList.toggle('active', isActive);
+      btn.textContent = MODE_LABELS[mode] || '3D+2D';
+    });
+  }
+
+  function ensureOverlayForContextCanvas(origCanvas, wrapper, card, isGallery = false) {
     let overlay = wrapper.querySelector('canvas.cvat3dpro-proj2d-canvas');
     if (!overlay) {
       overlay = document.createElement('canvas');
@@ -176,7 +208,7 @@
     });
     syncOverlayBounds(origCanvas, overlay);
 
-    if (!origCanvas.dataset.cvat3dproClickBound) {
+    if (!isGallery && !origCanvas.dataset.cvat3dproClickBound) {
       origCanvas.dataset.cvat3dproClickBound = '1';
       origCanvas.addEventListener('click', (e) => {
         if (!currentStore || getProjMode() === 'off') return;
@@ -189,26 +221,67 @@
       });
     }
 
-    const card = wrapper.closest('.cvat-context-image-wrapper') || wrapper;
-    const header = card.querySelector('.cvat-context-image-header');
-    const hasHostProjOverlay = Boolean(card.querySelector('canvas.cvat-cuboid-projection-overlay'));
-    if (header && !hasHostProjOverlay && !header.querySelector('.cvat3dpro-proj-btn')) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'cvat3dpro-proj-btn';
-      btn.title = 'Đổi chế độ chiếu 3D → 2D (3D+2D / 3D / 2D / OFF)';
-      btn.textContent = MODE_LABELS[getProjMode()];
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const next = cycleProjMode();
-        document.querySelectorAll('.cvat3dpro-proj-btn').forEach((b) => {
-          b.textContent = MODE_LABELS[next];
+    if (!isGallery) {
+      const header = card.querySelector('.cvat-context-image-header');
+      const hasHostProjOverlay = Boolean(
+        card.querySelector('canvas.cvat-cuboid-projection-overlay')
+        || card.querySelector('.cvat-context-image-proj-controls'),
+      );
+      if (header && !hasHostProjOverlay && !header.querySelector('.cvat3dpro-proj-controls') && !header.querySelector('.cvat3dpro-proj-btn')) {
+        const group = document.createElement('div');
+        group.className = 'cvat3dpro-proj-controls';
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'cvat3dpro-proj-toggle';
+        toggleBtn.textContent = '◎';
+        toggleBtn.setAttribute('aria-label', 'Bật hoặc tắt chiếu 3D sang 2D');
+        toggleBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          syncHeaderControlLabels(toggleProjMode());
         });
-      });
-      header.appendChild(btn);
+
+        const modeBtn = document.createElement('button');
+        modeBtn.type = 'button';
+        modeBtn.className = 'cvat3dpro-proj-btn';
+        modeBtn.title = 'Đổi chế độ chiếu 3D → 2D (3D+2D / 3D / 2D / OFF)';
+        modeBtn.setAttribute('aria-label', 'Đổi chế độ chiếu 3D sang 2D');
+        modeBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          syncHeaderControlLabels(cycleProjMode());
+        });
+
+        group.append(toggleBtn, modeBtn);
+        header.appendChild(group);
+        syncHeaderControlLabels(getProjMode());
+      }
     }
 
     return overlay;
+  }
+
+  function findOrigContextCanvas(card) {
+    let origCanvas = null;
+    try {
+      origCanvas = card.querySelector(':scope > canvas:not(.cvat3dpro-proj2d-canvas):not(.cvat-cuboid-projection-overlay)');
+    } catch {
+      origCanvas = null;
+    }
+    if (!origCanvas) {
+      origCanvas = card.querySelector('canvas:not(.cvat3dpro-proj2d-canvas):not(.cvat-cuboid-projection-overlay)');
+    }
+    if (!origCanvas || origCanvas.width <= 0 || origCanvas.height <= 0) return null;
+    return origCanvas;
+  }
+
+  function clearStaleOverlays(rootEl, clearHeaderControls) {
+    rootEl.querySelectorAll('canvas.cvat3dpro-proj2d-canvas').forEach((el) => {
+      hitsByCanvas.delete(el);
+      el.remove();
+    });
+    if (clearHeaderControls) {
+      rootEl.querySelectorAll('.cvat3dpro-proj-controls, .cvat3dpro-proj-btn').forEach((el) => el.remove());
+    }
   }
 
   async function renderAll() {
@@ -234,63 +307,53 @@
       cuboids = cuboids.filter((c) => c.isActive || c.isLive);
     }
 
-    const wrappers = document.querySelectorAll('.cvat-context-image-wrapper');
-    wrappers.forEach((card) => {
-      let origCanvas = null;
-      try {
-        origCanvas = card.querySelector(':scope > canvas:not(.cvat3dpro-proj2d-canvas):not(.cvat-cuboid-projection-overlay)');
-      } catch {
-        origCanvas = null;
-      }
-      if (!origCanvas) {
-        origCanvas = card.querySelector('canvas:not(.cvat3dpro-proj2d-canvas):not(.cvat-cuboid-projection-overlay)');
-      }
-      if (!origCanvas || origCanvas.width <= 0 || origCanvas.height <= 0) return;
+    const renderCards = (nodes, isGallery) => {
+      nodes.forEach((card) => {
+        const origCanvas = findOrigContextCanvas(card);
+        if (!origCanvas) return;
 
-      const camKey = detectCamKeyForWrapper(card);
-      const camCal = camsMap && camKey ? camsMap[camKey] : null;
-      if (!camsMap || mode === 'off' || !camCal) {
-        card.querySelectorAll('canvas.cvat3dpro-proj2d-canvas').forEach((el) => {
-          hitsByCanvas.delete(el);
-          el.remove();
-        });
-        if (!camsMap) {
-          card.querySelectorAll('.cvat3dpro-proj-btn').forEach((el) => el.remove());
+        const camKey = detectCamKeyForCard(card, camsMap, isGallery);
+        const camCal = camsMap && camKey ? camsMap[camKey] : null;
+        if (!camsMap || mode === 'off' || !camCal) {
+          clearStaleOverlays(card, !camsMap);
+          return;
         }
-        return;
-      }
 
-      const canvasHost = origCanvas.parentElement || card;
-      const overlay = ensureOverlayForContextCanvas(origCanvas, canvasHost);
+        const canvasHost = origCanvas.parentElement || card;
+        const overlay = ensureOverlayForContextCanvas(origCanvas, canvasHost, card, isGallery);
+        const ctx = overlay.getContext('2d');
+        if (!ctx) return;
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
 
-      const btn = card.querySelector('.cvat3dpro-proj-btn');
-      if (btn) btn.textContent = MODE_LABELS[mode];
+        const rectW = overlay.getBoundingClientRect().width;
+        const compact = isGallery || (rectW > 0 && rectW < 520);
+        const hits = M.drawProjectedCuboidsOnCanvas(
+          ctx,
+          overlay.width,
+          overlay.height,
+          camCal,
+          cuboids,
+          mode,
+          compact,
+          {
+            showDistanceToEgo: host.hasDistance ? true : settings.showDistanceToEgo,
+            highlightOutOfRangeM: settings.highlightOutOfRangeM,
+          },
+        );
+        hitsByCanvas.set(overlay, hits);
+      });
+    };
 
-      const ctx = overlay.getContext('2d');
-      if (!ctx) return;
-      ctx.clearRect(0, 0, overlay.width, overlay.height);
-
-      const compact = overlay.getBoundingClientRect().width < 520;
-      const hits = M.drawProjectedCuboidsOnCanvas(
-        ctx,
-        overlay.width,
-        overlay.height,
-        camCal,
-        cuboids,
-        mode,
-        compact,
-        {
-          showDistanceToEgo: host.hasDistance ? true : settings.showDistanceToEgo,
-          highlightOutOfRangeM: settings.highlightOutOfRangeM,
-        },
-      );
-      hitsByCanvas.set(overlay, hits);
-    });
+    renderCards(document.querySelectorAll('.cvat-context-image-wrapper'), false);
+    renderCards(document.querySelectorAll('.cvat-context-image-gallery-item'), true);
+    if (camsMap) {
+      syncHeaderControlLabels(mode);
+    }
   }
 
   function scheduleRenderAll() {
     if (isDisabledOnHost()) {
-      document.querySelectorAll('.cvat3dpro-proj2d-canvas, .cvat3dpro-proj-btn').forEach((el) => el.remove());
+      document.querySelectorAll('.cvat3dpro-proj-controls, .cvat3dpro-proj2d-canvas, .cvat3dpro-proj-btn').forEach((el) => el.remove());
       return;
     }
     if (rafSyncPending) return;
@@ -376,6 +439,19 @@
     }
   }
 
+  function onCanvasPointerActivity(ev) {
+    if (!currentStore || isDisabledOnHost() || getProjMode() === 'off') return;
+    if (ev && ev.type === 'pointermove' && !(ev.buttons > 0)) return;
+    const t = ev && ev.target;
+    if (
+      t &&
+      t.closest &&
+      t.closest('.cvat-canvas3d-perspective, .cvat-canvas3d-topview, .cvat-canvas3d-sideview, .cvat-canvas3d-frontview, .cvat-context-image-gallery-items')
+    ) {
+      scheduleRenderAll();
+    }
+  }
+
   function startProjection2D(store) {
     if (isDisabledOnHost()) {
       stopProjection2D();
@@ -385,10 +461,18 @@
     loadCalibConfigFromStorage();
     window.addEventListener(B.SETTINGS_EVENT, scheduleRenderAll);
     window.addEventListener('cvat:vf3d-proj-mode', scheduleRenderAll);
+    window.addEventListener('cvat:3d-live-preview', scheduleRenderAll);
     window.addEventListener('cvat3dpro:storage-changed', onStorageChanged);
+    window.addEventListener('resize', scheduleRenderAll);
     if (!boundAppearanceListener) {
       document.addEventListener('change', onHostAppearanceClickOrChange, true);
       boundAppearanceListener = true;
+    }
+    if (!boundLiveListeners) {
+      document.addEventListener('pointermove', onCanvasPointerActivity, true);
+      document.addEventListener('pointerup', onCanvasPointerActivity, true);
+      document.addEventListener('wheel', onCanvasPointerActivity, { capture: true, passive: true });
+      boundLiveListeners = true;
     }
     scheduleRenderAll();
   }
@@ -397,12 +481,20 @@
     currentStore = null;
     window.removeEventListener(B.SETTINGS_EVENT, scheduleRenderAll);
     window.removeEventListener('cvat:vf3d-proj-mode', scheduleRenderAll);
+    window.removeEventListener('cvat:3d-live-preview', scheduleRenderAll);
     window.removeEventListener('cvat3dpro:storage-changed', onStorageChanged);
+    window.removeEventListener('resize', scheduleRenderAll);
     if (boundAppearanceListener) {
       document.removeEventListener('change', onHostAppearanceClickOrChange, true);
       boundAppearanceListener = false;
     }
-    document.querySelectorAll('.cvat3dpro-proj2d-canvas, .cvat3dpro-proj-btn').forEach((el) => el.remove());
+    if (boundLiveListeners) {
+      document.removeEventListener('pointermove', onCanvasPointerActivity, true);
+      document.removeEventListener('pointerup', onCanvasPointerActivity, true);
+      document.removeEventListener('wheel', onCanvasPointerActivity, { capture: true });
+      boundLiveListeners = false;
+    }
+    document.querySelectorAll('.cvat3dpro-proj-controls, .cvat3dpro-proj2d-canvas, .cvat3dpro-proj-btn').forEach((el) => el.remove());
   }
 
   window.__CVAT3DPRO_PROJ2D__ = {
@@ -412,6 +504,7 @@
     getProjMode,
     setProjMode,
     cycleProjMode,
+    toggleProjMode,
     importCalibFiles,
     clearCalibStore,
     hasCalibLoaded,

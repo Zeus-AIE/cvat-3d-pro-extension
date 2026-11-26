@@ -1003,7 +1003,7 @@ runTest('track_dimension_sync_by_tracking_id', async () => {
   // 4. Dock button & shortcut S wiring check
   const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
   const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
-  assert.ok(panelSrc.includes('syncTrackDimensions') && panelSrc.includes('🔗 Track'));
+  assert.ok(panelSrc.includes('syncTrackDimensions') && panelSrc.includes('⇄ Track'));
   assert.ok(nudgeSrc.includes("event.code === 'KeyS'") && nudgeSrc.includes('syncTrackDimensions'));
 });
 
@@ -1026,7 +1026,7 @@ runTest('prior_shortcut_and_dock_isolation', async () => {
   // 2. ui_panel.js wires Prior shortcut 'W' + stops mouse/pointer bubbling & keyboard_nudge.js handles KeyW
   const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
   const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
-  assert.ok(panelSrc.includes("'📐 Prior'") && panelSrc.includes("'W'") && panelSrc.includes("'mousedown'") && panelSrc.includes("'pointerdown'"));
+  assert.ok(panelSrc.includes("'◫ Prior'") && panelSrc.includes("'W'") && panelSrc.includes("'mousedown'") && panelSrc.includes("'pointerdown'"));
   assert.ok(nudgeSrc.includes("event.code === 'KeyW'") && nudgeSrc.includes('applyPriorSize'));
 
   // 3. cvat_bridge.js updateCuboidsPointsBatch saves multiple cuboids & refreshes Redux once
@@ -1375,7 +1375,7 @@ runTest('lowest_point_ground_surface_and_mesh', () => {
   // 3. UI & keyboard Z shortcut wiring
   const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
   const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
-  assert.ok(panelSrc.includes('🌐 Nền') && panelSrc.includes('showGroundPlane') && panelSrc.includes('groundPlaneOpacity'));
+  assert.ok(panelSrc.includes('⊞ Nền') && panelSrc.includes('showGroundPlane') && panelSrc.includes('groundPlaneOpacity'));
   assert.ok(panelSrc.includes('ground-color-input') && panelSrc.includes('cvat3dpro-swatch') && panelSrc.includes('groundPlaneColor') && panelSrc.includes('max: 0.95'));
   assert.ok(panelSrc.includes('ground-grid-toggle') && panelSrc.includes('showGroundGrid') && panelSrc.includes('groundGridDensity') && panelSrc.includes('ground-dens-slider') && panelSrc.includes('ground-dens-input'));
   assert.ok(nudgeSrc.includes("event.code === 'KeyZ'") && nudgeSrc.includes('showGroundPlane'));
@@ -1714,6 +1714,319 @@ runTest('new_box_guideline_yaw_auto_orient_and_rotate', async () => {
   assert.ok(panelSrc2.includes('newBoxYawDeg') && panelSrc2.includes('spawn-yaw-input') && panelSrc2.includes('captureNewBoxYawFromSelected'));
   assert.ok(nudgeSrc2.includes('rotateSelectedYawByDeg(-90') && nudgeSrc2.includes('rotateSelectedYawByDeg(90'));
   assert.ok(mainSrc2.includes('handleStoreChangeForAutoOrient'));
+});
+
+runTest('lshape_yaw_idempotent_no_ego_ring_drift', () => {
+  // Case 1: 11.1x3.1x2.7m bus at 107 deg near ego (0,0) on 4% sloped road with dense concentric LiDAR rings,
+  // ego roof ring, and negative groundZOffset (-0.25). Pressing Y 6x must align on #1 and have 0.0 deg drift on #2-#6.
+  const pts = [];
+  const groundZ = (x, y) => -1.73 + 0.04 * x + 0.04 * y;
+  for (let r = 1.8; r <= 18.0; r += 0.30) {
+    const nAng = Math.max(40, Math.floor((2 * Math.PI * r) / 0.12));
+    for (let k = 0; k < nAng; k++) {
+      const a = (k / nAng) * Math.PI * 2;
+      const gx = r * Math.cos(a);
+      const gy = r * Math.sin(a);
+      pts.push(gx, gy, groundZ(gx, gy));
+    }
+  }
+  for (let a = 0; a < Math.PI * 2; a += 0.05) {
+    pts.push(0.9 * Math.cos(a), 0.9 * Math.sin(a), -0.2);
+  }
+  const cx = -3.8;
+  const cy = 0.5;
+  const cz = groundZ(cx, cy) + 1.35;
+  const trueYawDeg = 107;
+  const th = (trueYawDeg * Math.PI) / 180;
+  const c = Math.cos(th);
+  const s = Math.sin(th);
+  const addLocal = (lx, ly, lz) => {
+    pts.push(cx + c * lx - s * ly, cy + s * lx + c * ly, cz + lz);
+  };
+  for (let lx = -5.1; lx <= 5.1; lx += 0.12) {
+    for (let lz = -1.1; lz <= 1.1; lz += 0.35) addLocal(lx, 1.15, lz);
+  }
+  for (let lx = -4.6; lx <= 3.6; lx += 0.2) {
+    addLocal(lx, 0.2, 1.05);
+    addLocal(lx, -0.8, 0.95);
+  }
+  const pos1 = new Float32Array(pts);
+  let box1 = [cx, cy, cz, 0, 0, (88.5 * Math.PI) / 180, 11.1, 3.1, 2.7];
+  const r1 = M.computeLShapeYaw(pos1, box1, 35, { groundZOffset: -0.25 });
+  assert.strictEqual(r1.ok, true);
+  const yaw1Deg = (r1.yawRad * 180) / Math.PI;
+  const err1 = Math.abs((((yaw1Deg - trueYawDeg + 180) % 360) + 360) % 360 - 180);
+  assert.ok(err1 < 1.5, `Expected press #1 within 1.5 deg of 107, got ${yaw1Deg.toFixed(2)}`);
+  box1 = [...box1];
+  box1[5] = r1.yawRad;
+  for (let press = 2; press <= 6; press++) {
+    const rp = M.computeLShapeYaw(pos1, box1, 35, { groundZOffset: -0.25 });
+    assert.strictEqual(rp.deltaRad, 0, `Press #${press} drifted by ${((rp.deltaRad * 180) / Math.PI).toFixed(2)} deg`);
+    box1 = [...box1];
+    box1[5] = rp.yawRad;
+  }
+
+  // Case 2: Adjacent ego-parallel raised curb (+20cm) sitting 0.35m outside a cuboid near a 115-deg car
+  const pts2 = [];
+  for (let x = -12; x <= 12; x += 0.8) {
+    for (let y = -12; y <= 12; y += 0.8) pts2.push(x, y, -1.73);
+  }
+  const cx2 = -4.0;
+  const cy2 = 0.0;
+  const cz2 = -0.9;
+  const carTh = (115 * Math.PI) / 180;
+  const cc = Math.cos(carTh);
+  const ss = Math.sin(carTh);
+  for (let lx = -2.1; lx <= 2.1; lx += 0.14) {
+    for (let lz = -0.45; lz <= 0.45; lz += 0.25) {
+      pts2.push(cx2 + cc * lx - ss * (-0.9), cy2 + ss * lx + cc * (-0.9), cz2 + lz);
+    }
+    pts2.push(cx2 + cc * lx - ss * 0.2, cy2 + ss * lx + cc * 0.2, cz2 + 0.55);
+  }
+  // Raised ego-parallel curb (yaw=90 deg) right outside box width/2 + 0.35m
+  for (let y = -5; y <= 5; y += 0.1) {
+    pts2.push(-2.45, y, -1.45);
+    pts2.push(-2.40, y, -1.40);
+  }
+  const pos2 = new Float32Array(pts2);
+  const box2 = [cx2, cy2, cz2, 0, 0, (105 * Math.PI) / 180, 4.4, 2.0, 1.55];
+  const r2 = M.computeLShapeYaw(pos2, box2, 35, { groundZOffset: 0 });
+  assert.strictEqual(r2.ok, true);
+  const yaw2Deg = (r2.yawRad * 180) / Math.PI;
+  const err2 = Math.abs((((yaw2Deg - 115 + 180) % 360) + 360) % 360 - 180);
+  assert.ok(err2 < 3.0, `Expected car yaw within 3 deg of 115 despite exterior curb, got ${yaw2Deg.toFixed(2)}`);
+});
+
+runTest('cvat_local_proj2d_gallery_and_flexible_calib', async () => {
+  // 1. Default r2max & flexible camera schemas (cam_front, flat K/T, raw calib)
+  const r2 = M.computeDefaultR2Max([[1000, 0, 960], [0, 1000, 510], [0, 0, 1]], [1920, 1020]);
+  assert.ok(r2 >= 1.2 && r2 <= 9.0, `Expected bounded r2max, got ${r2}`);
+
+  const parsedNamed = M.parseRawCalibJson({
+    cameras: {
+      cam_front: {
+        K: [1000, 0, 960, 0, 1000, 510, 0, 0, 1],
+        T: [1, 0, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 1],
+        size: [1920, 1020],
+      },
+      cam_back_left: {
+        cam_intrinsic: [[900, 0, 640], [0, 900, 360], [0, 0, 1]],
+        cam_to_velo: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+        image_size: [1280, 720],
+      },
+    },
+  });
+  assert.ok(parsedNamed && parsedNamed.defaultCameras);
+  assert.ok(parsedNamed.defaultCameras.cam_front && parsedNamed.defaultCameras.cam_back_left);
+  assert.ok(Number.isFinite(parsedNamed.defaultCameras.cam_front.r2max));
+
+  assert.strictEqual(M.extractCameraKey('0001_cam_front.jpg', parsedNamed.defaultCameras), 'cam_front');
+  assert.strictEqual(M.extractCameraKey('cam_back_left_01.png', parsedNamed.defaultCameras), 'cam_back_left');
+  assert.strictEqual(M.extractCameraKey('camera_1.jpg', { cam01: {} }), 'cam01');
+
+  // 2. Projection overlay renders on CVAT Local cards (with toggle + mode btn), gallery modal thumbnails,
+  // and skips header injection when patched host native `.cvat-context-image-proj-controls` is present
+  const makeEl = (tag = 'div') => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      width: 0,
+      height: 0,
+      style: {},
+      dataset: {},
+      attributes: {},
+      children: [],
+      parentElement: null,
+      offsetParent: null,
+      offsetLeft: 0,
+      offsetTop: 0,
+      offsetWidth: 320,
+      offsetHeight: 180,
+      clientWidth: 320,
+      clientHeight: 180,
+      clientLeft: 0,
+      clientTop: 0,
+      scrollLeft: 0,
+      scrollTop: 0,
+      _rect: { left: 0, top: 0, width: 320, height: 180 },
+      _ctxCalls: [],
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      appendChild(c) { c.parentElement = this; this.children.push(c); return c; },
+      append(...args) { args.forEach((c) => this.appendChild(c)); },
+      remove() {
+        if (this.parentElement) {
+          this.parentElement.children = this.parentElement.children.filter((x) => x !== this);
+          this.parentElement = null;
+        }
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          const parts = String(sel).split(',').map((s) => s.trim().replace(/^\./, ''));
+          if (parts.some((p) => cur.className.split(/\s+/).includes(p))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      getBoundingClientRect() { return { ...this._rect }; },
+      getContext() {
+        const calls = this._ctxCalls;
+        return {
+          clearRect(...a) { calls.push(['clearRect', ...a]); },
+          save() {},
+          restore() {},
+          beginPath() {},
+          closePath() {},
+          moveTo() {},
+          lineTo() {},
+          stroke() { calls.push(['stroke']); },
+          fill() {},
+          setLineDash() {},
+          strokeRect(...a) { calls.push(['strokeRect', ...a]); },
+          fillRect() {},
+          fillText(...a) { calls.push(['fillText', ...a]); },
+          measureText: (t) => ({ width: String(t || '').length * 6 }),
+        };
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      classList: {
+        toggle: () => {},
+      },
+      matchesSelector(sel) {
+        const cls = this.className.split(/\s+/);
+        if (sel.startsWith('.')) return cls.includes(sel.slice(1));
+        if (sel === 'canvas.cvat3dpro-proj2d-canvas') return this.tagName === 'CANVAS' && cls.includes('cvat3dpro-proj2d-canvas');
+        if (sel === 'canvas.cvat-cuboid-projection-overlay') return this.tagName === 'CANVAS' && cls.includes('cvat-cuboid-projection-overlay');
+        if (sel.includes(':not(')) return this.tagName === 'CANVAS' && !cls.includes('cvat3dpro-proj2d-canvas') && !cls.includes('cvat-cuboid-projection-overlay');
+        return false;
+      },
+      querySelectorAll(sel) {
+        const res = [];
+        const walk = (n) => {
+          for (const ch of n.children) {
+            if (sel.split(',').some((p) => ch.matchesSelector(p.trim()))) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return res;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+    };
+    el.classList = {
+      toggle(cls, on) {
+        const set = new Set(el.className.split(/\s+/).filter(Boolean));
+        if (on) set.add(cls);
+        else set.delete(cls);
+        el.className = Array.from(set).join(' ');
+      },
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  const stockCard = makeEl('div');
+  stockCard.className = 'cvat-context-image-wrapper';
+  const stockHdr = makeEl('div');
+  stockHdr.className = 'cvat-context-image-header';
+  stockHdr.textContent = '0001_cam_front.jpg';
+  const stockCanvas = makeEl('canvas');
+  stockCanvas.width = 1920;
+  stockCanvas.height = 1020;
+  stockCard.append(stockHdr, stockCanvas);
+
+  const patchedCard = makeEl('div');
+  patchedCard.className = 'cvat-context-image-wrapper';
+  const patchedHdr = makeEl('div');
+  patchedHdr.className = 'cvat-context-image-header';
+  const nativeCtrl = makeEl('div');
+  nativeCtrl.className = 'cvat-context-image-proj-controls';
+  patchedHdr.appendChild(nativeCtrl);
+  const patchedTitle = makeEl('div');
+  patchedTitle.textContent = 'cam_back_left.jpg';
+  patchedHdr.appendChild(patchedTitle);
+  const patchedCanvas = makeEl('canvas');
+  patchedCanvas.width = 1280;
+  patchedCanvas.height = 720;
+  patchedCard.append(patchedHdr, patchedCanvas);
+
+  const galleryItem = makeEl('div');
+  galleryItem.className = 'cvat-context-image-gallery-item';
+  const galleryName = makeEl('span');
+  galleryName.className = 'cvat-context-image-gallery-item-name';
+  galleryName.textContent = 'cam_front';
+  const galleryCanvas = makeEl('canvas');
+  galleryCanvas.width = 1920;
+  galleryCanvas.height = 1020;
+  galleryItem.append(galleryName, galleryCanvas);
+
+  body.append(stockCard, patchedCard, galleryItem);
+
+  const rafQ = [];
+  let modeMem = '3d+2d';
+  const p2dBox = {
+    window: null,
+    localStorage: { getItem: () => modeMem, setItem: (_k, v) => { modeMem = v; } },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: (cb) => { rafQ.push(cb); return rafQ.length; },
+    document: {
+      body,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createElement: (t) => {
+        const e = makeEl(t);
+        e.offsetParent = body;
+        return e;
+      },
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      isCvatOnlineHost: () => false,
+      storageGet: async () => ({ cvat3dpro_calib_store: parsedNamed }),
+      storageSet: async () => true,
+      fetchLocalHttp: async () => ({ ok: false }),
+      get3DRuntime: () => ({ frameFilename: '000001.pcd', canvasInstance: {} }),
+      getSettings: () => M.sanitizeSettings({ showDistanceToEgo: true }),
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [
+        { clientID: 7, label: 'Car', color: '#3b82f6', points: [0, -15, 0, 0, 0, 0, 4.5, 1.9, 1.55], occluded: false, isActive: true, isLive: false },
+      ],
+    },
+  };
+  p2dBox.window = p2dBox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), p2dBox);
+  p2dBox.__CVAT3DPRO_PROJ2D__.startProjection2D({});
+  await Promise.resolve();
+  await Promise.resolve();
+  while (rafQ.length) await rafQ.shift()();
+
+  assert.strictEqual(stockHdr.querySelectorAll('.cvat3dpro-proj-controls').length, 1);
+  assert.strictEqual(stockHdr.querySelectorAll('.cvat3dpro-proj-toggle').length, 1);
+  assert.strictEqual(stockHdr.querySelectorAll('.cvat3dpro-proj-btn').length, 1);
+  assert.strictEqual(patchedHdr.querySelectorAll('.cvat3dpro-proj-controls').length, 0, 'Must skip duplicate header controls when patched host provides native controls');
+
+  const gOv = galleryItem.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  assert.ok(gOv && gOv._ctxCalls.some((c) => c[0] === 'stroke'), 'Gallery modal thumbnail must receive live 2D projection');
+
+  const toggled = p2dBox.__CVAT3DPRO_PROJ2D__.toggleProjMode();
+  assert.strictEqual(toggled, 'off');
+  const restored = p2dBox.__CVAT3DPRO_PROJ2D__.toggleProjMode();
+  assert.strictEqual(restored, '3d+2d');
+
+  // 3. tools/calib_server.py exists cleanly inside repo
+  assert.ok(fs.existsSync(path.join(EXT_DIR, 'tools', 'calib_server.py')));
 });
 
 await Promise.all(pendingTests);

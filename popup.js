@@ -18,12 +18,12 @@ async function pingCalib() {
   const h = res && res.health;
   if (!h || !h.online) {
     stCalib.className = 'badge badge-off';
-    stCalib.textContent = 'Offline';
-    stCalib.title = (h && h.error) || 'Unreachable';
+    stCalib.textContent = 'Chưa bật';
+    stCalib.title = (h && h.error) || 'Calib Server chưa chạy';
     return;
   }
   stCalib.className = 'badge badge-ok';
-  stCalib.textContent = h.data && h.data.data_dir_exists ? 'Online · Calib OK' : 'Online';
+  stCalib.textContent = h.data && h.data.data_dir_exists ? 'Sẵn sàng' : 'Online';
   stCalib.title = JSON.stringify(h.data || {});
 }
 

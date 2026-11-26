@@ -1511,42 +1511,81 @@
     return null; // Infinity (no cutoff)
   }
 
-  function normalizeCamerasDict(obj) {
-    if (!obj || typeof obj !== 'object') return null;
-    // Case 1: pre-parsed { cameras: { cam01: { T, K, D, size, r2max } } } or direct { cam01: { T, K, ... } }
-    const direct = obj.cameras && typeof obj.cameras === 'object' ? obj.cameras : obj;
-    const firstKey = Object.keys(direct).find((k) => /^cam\d+/i.test(k));
-    if (firstKey && direct[firstKey] && Array.isArray(direct[firstKey].T) && Array.isArray(direct[firstKey].K)) {
-      const out = {};
-      for (const [k, v] of Object.entries(direct)) {
-        out[k.toLowerCase()] = {
-          T: v.T,
-          K: v.K,
-          D: v.D || [0, 0, 0, 0, 0],
-          size: v.size || [1920, 1020],
-          r2max: v.r2max === undefined ? null : v.r2max,
-        };
-      }
-      return out;
-    }
-    // Case 2: raw VinFast calib.json { meta_info: { image_size }, calib: { cam01: { cam_intrinsic, cam_to_velo, distortion } } }
-    if (obj.calib && typeof obj.calib === 'object') {
-      const size = (obj.meta_info && Array.isArray(obj.meta_info.image_size) && obj.meta_info.image_size) || [1920, 1020];
-      const out = {};
-      for (const [camName, cal] of Object.entries(obj.calib)) {
-        if (!cal || !cal.cam_to_velo || !cal.cam_intrinsic) continue;
-        const dist = [...(cal.distortion || [0, 0, 0, 0, 0]), 0, 0, 0, 0, 0].slice(0, 5);
-        out[camName.toLowerCase()] = {
-          T: invertRigid4x4(cal.cam_to_velo),
-          K: cal.cam_intrinsic,
-          D: dist,
-          size: [Number(size[0]) || 1920, Number(size[1]) || 1020],
-          r2max: computeMaxRadius2(dist),
-        };
-      }
-      return Object.keys(out).length ? out : null;
+  function computeDefaultR2Max(K, size) {
+    const w = Math.max(1, Number(size && size[0]) || 1920);
+    const h = Math.max(1, Number(size && size[1]) || 1020);
+    const fx = Math.max(1.0, Math.abs(Number(K && K[0] && K[0][0]) || 1000));
+    const fy = (K && K[1] && Number(K[1][1])) ? Math.max(1.0, Math.abs(Number(K[1][1]))) : fx;
+    const cx = (K && K[0] && K[0].length > 2 && Number.isFinite(Number(K[0][2]))) ? Number(K[0][2]) : w * 0.5;
+    const cy = (K && K[1] && K[1].length > 2 && Number.isFinite(Number(K[1][2]))) ? Number(K[1][2]) : h * 0.5;
+    const dx = Math.max(cx, w - cx) / fx;
+    const dy = Math.max(cy, h - cy) / fy;
+    return Math.min(9.0, Math.max(1.2, (dx * dx + dy * dy) * 1.25));
+  }
+
+  function toMatrix3x3(rawK) {
+    if (!Array.isArray(rawK)) return null;
+    if (rawK.length >= 3 && Array.isArray(rawK[0])) return rawK;
+    if (rawK.length === 9 && typeof rawK[0] === 'number') {
+      return [
+        [rawK[0], rawK[1], rawK[2]],
+        [rawK[3], rawK[4], rawK[5]],
+        [rawK[6], rawK[7], rawK[8]],
+      ];
     }
     return null;
+  }
+
+  function toMatrix4x4(rawT) {
+    if (!Array.isArray(rawT)) return null;
+    if (rawT.length >= 3 && Array.isArray(rawT[0])) return rawT;
+    if (rawT.length === 16 && typeof rawT[0] === 'number') {
+      return [
+        [rawT[0], rawT[1], rawT[2], rawT[3]],
+        [rawT[4], rawT[5], rawT[6], rawT[7]],
+        [rawT[8], rawT[9], rawT[10], rawT[11]],
+        [rawT[12], rawT[13], rawT[14], rawT[15]],
+      ];
+    }
+    return null;
+  }
+
+  function normalizeCamerasDict(obj) {
+    if (!obj || typeof obj !== 'object') return null;
+    const defaultSize = (obj.meta_info && Array.isArray(obj.meta_info.image_size) && obj.meta_info.image_size)
+      || (Array.isArray(obj.image_size) && obj.image_size)
+      || [1920, 1020];
+    const source = (obj.cameras && typeof obj.cameras === 'object')
+      ? obj.cameras
+      : ((obj.calib && typeof obj.calib === 'object') ? obj.calib : obj);
+
+    const out = {};
+    for (const [camName, cal] of Object.entries(source)) {
+      if (!cal || typeof cal !== 'object') continue;
+      const K = toMatrix3x3(cal.K || cal.cam_intrinsic);
+      const rawT = toMatrix4x4(cal.T);
+      const rawCamToVelo = !rawT ? toMatrix4x4(cal.cam_to_velo) : null;
+      const T = rawT || (rawCamToVelo ? invertRigid4x4(rawCamToVelo) : null);
+      if (!K || !T) continue;
+
+      const szRaw = (Array.isArray(cal.size) && cal.size.length >= 2 && cal.size)
+        || (Array.isArray(cal.image_size) && cal.image_size.length >= 2 && cal.image_size)
+        || defaultSize;
+      const size = [Math.max(1, Number(szRaw[0]) || 1920), Math.max(1, Number(szRaw[1]) || 1020)];
+      const rawDist = Array.isArray(cal.D) ? cal.D : (Array.isArray(cal.distortion) ? cal.distortion : []);
+      const dist = [...rawDist, 0, 0, 0, 0, 0].slice(0, 5).map((v) => Number(v) || 0);
+
+      let r2max;
+      if (cal.r2max === null || Number.isFinite(Number(cal.r2max))) {
+        r2max = cal.r2max === null ? null : Number(cal.r2max);
+      } else {
+        const distR2 = dist.some((v) => Math.abs(v) > 1e-12) ? computeMaxRadius2(dist) : null;
+        r2max = distR2 !== null ? distR2 : computeDefaultR2Max(K, size);
+      }
+
+      out[String(camName).toLowerCase()] = { T, K, D: dist, size, r2max };
+    }
+    return Object.keys(out).length ? out : null;
   }
 
   function parseRawCalibJson(jsonObj) {
@@ -1578,10 +1617,42 @@
 
   // ---- 3D -> 2D Camera Projection (exact port of projection3d.ts) ----
 
-  function extractCameraKey(text) {
+  function extractCameraKey(text, availableKeys = null) {
     if (!text) return null;
-    const m = String(text).match(/(cam\d+)/i);
-    return m ? m[1].toLowerCase() : null;
+    const raw = String(text).trim();
+    const low = raw.toLowerCase();
+    const availList = Array.isArray(availableKeys)
+      ? availableKeys.map((k) => String(k).toLowerCase())
+      : (availableKeys && typeof availableKeys === 'object'
+        ? Object.keys(availableKeys).map((k) => String(k).toLowerCase())
+        : null);
+
+    if (availList && availList.length) {
+      const stem = low.replace(/\.[a-z0-9]+$/i, '');
+      const exact = availList.find((k) => k === low || k === stem);
+      if (exact) return exact;
+      const bySub = [...availList].sort((a, b) => b.length - a.length);
+      for (const k of bySub) {
+        const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`).test(stem) || stem.includes(k)) {
+          return k;
+        }
+      }
+      const numMatch = low.match(/(?:cam(?:era)?|image)[_-]?0*(\d+)/);
+      if (numMatch) {
+        const numInt = String(Number(numMatch[1]));
+        const pad2 = numInt.padStart(2, '0');
+        const alias = availList.find(
+          (k) => k === `cam${numInt}` || k === `cam${pad2}` || k === `cam_${numInt}` || k === `cam_${pad2}` || k.endsWith(`_${numInt}`) || k.endsWith(`_${pad2}`),
+        );
+        if (alias) return alias;
+      }
+    }
+
+    const m = raw.match(/(cam\d+)/i);
+    if (m) return m[1].toLowerCase();
+    const named = low.match(/\b(cam_[a-z0-9_]+|camera_?\d+|image_?\d+)\b/);
+    return named ? named[1] : null;
   }
 
   function worldToCamPoint(pt, T) {
@@ -2500,78 +2571,193 @@
 
   function computeLShapeYaw(positions, cuboidPoints, searchDeg = 35, options = {}) {
     if (!positions || !cuboidPoints || cuboidPoints.length < 9) {
-      return { ok: false, pointCount: 0, yawRad: (cuboidPoints && cuboidPoints[5]) || 0, deltaRad: 0 };
+      return { ok: false, pointCount: 0, voxelCount: 0, yawRad: (cuboidPoints && cuboidPoints[5]) || 0, deltaRad: 0 };
     }
+    const [cx, cy, cz, rx, ry, rz, l, w, h] = cuboidPoints;
+    const absL = Math.abs(Number(l) || 0);
+    const absW = Math.abs(Number(w) || 0);
+    const absH = Math.abs(Number(h) || 0);
     const zOff = Number(options && options.groundZOffset) || 0;
+    const safeZOff = Math.max(0, zOff);
     const fallbackGz = estimateGroundZ(positions);
-    const localGz = estimateLocalGroundZForCuboid(positions, cuboidPoints, fallbackGz);
-    const pts = collectBoxLocalPoints(positions, cuboidPoints, 0.55, 0.35, localGz + zOff + 0.16);
+    const surf = getCachedGroundSurface(positions);
+    const hasSurf = Boolean(surf && surf.ok);
+    const centerGz = hasSurf ? sampleGroundSurfaceZ(surf, cx, cy, fallbackGz) : fallbackGz;
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const r00 = R[0][0]; const r01 = R[1][0]; const r02 = R[2][0];
+    const r10 = R[0][1]; const r11 = R[1][1]; const r12 = R[2][1];
+    const r20 = R[0][2]; const r21 = R[1][2]; const r22 = R[2][2];
+    const excludeEgo = Math.hypot(cx, cy) > 2.2;
+    const egoR2 = 1.65 * 1.65;
+    const boxBottomZ = cz - absH * 0.5;
+    const minRelAboveRoad = absH >= 1.2 ? 0.22 : 0.16;
+
+    const collectLocal = (padXY, padZ) => {
+      const hl = absL * 0.5 + padXY;
+      const hw = absW * 0.5 + padXY;
+      const hh = absH * 0.5 + padZ;
+      const maxR2 = (hl + hh) * (hl + hh) + hw * hw + 1.0;
+      const out = [];
+      const n = Math.floor(positions.length / 3);
+      for (let i = 0; i < n; i++) {
+        const i3 = i * 3;
+        const px = positions[i3];
+        const py = positions[i3 + 1];
+        const pz = positions[i3 + 2];
+        if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
+        if (excludeEgo && px * px + py * py < egoR2) continue;
+        const dx = px - cx;
+        const dy = py - cy;
+        const dz = pz - cz;
+        if (dx * dx + dy * dy + dz * dz > maxR2) continue;
+
+        const lx = r00 * dx + r01 * dy + r02 * dz;
+        const ly = r10 * dx + r11 * dy + r12 * dz;
+        const lz = r20 * dx + r21 * dy + r22 * dz;
+        if (Math.abs(lx) > hl || Math.abs(ly) > hw || Math.abs(lz) > hh) continue;
+
+        const ptGz = hasSurf ? sampleGroundSurfaceZ(surf, px, py, centerGz) : centerGz;
+        const minZ = Math.max(ptGz + safeZOff + minRelAboveRoad, boxBottomZ + (absH >= 1.4 ? 0.10 : 0.0));
+        if (pz < minZ) continue;
+        out.push([px, py, lx, ly]);
+      }
+      return out;
+    };
+
+    // Prioritize points strictly inside the cuboid before expanding outward
+    let pts = collectLocal(0.04, 0.08);
+    if (pts.length < 16) {
+      pts = collectLocal(0.25, 0.20);
+    }
     if (pts.length < 8) {
-      return { ok: false, pointCount: pts.length, yawRad: cuboidPoints[5] || 0, deltaRad: 0 };
+      pts = collectLocal(0.45, 0.30);
+    }
+    if (pts.length < 8) {
+      return { ok: false, pointCount: pts.length, voxelCount: 0, yawRad: rz || 0, deltaRad: 0 };
     }
 
-    // Subsample if massive point cloud density
-    const stride = Math.max(1, Math.floor(pts.length / 400));
-    const sample = [];
-    for (let i = 0; i < pts.length; i += stride) {
-      sample.push(pts[i]);
+    // World-frame 2D BEV voxelization (0.08 m) prevents scan-line bunching & yaw-dependent sampling jitter
+    const cellRes = 0.08;
+    const voxMap = new Map();
+    for (let i = 0; i < pts.length; i++) {
+      const gx = Math.round(pts[i][0] / cellRes);
+      const gy = Math.round(pts[i][1] / cellRes);
+      const key = gx * 100003 + gy;
+      let cell = voxMap.get(key);
+      if (!cell) {
+        cell = { slx: pts[i][2], sly: pts[i][3], cnt: 1 };
+        voxMap.set(key, cell);
+      } else {
+        cell.slx += pts[i][2];
+        cell.sly += pts[i][3];
+        cell.cnt++;
+      }
     }
+
+    let sample = [];
+    for (const cell of voxMap.values()) {
+      const weight = 1.0 + 0.30 * Math.log(cell.cnt);
+      sample.push([cell.slx / cell.cnt, cell.sly / cell.cnt, weight]);
+    }
+    if (sample.length > 500) {
+      const stride = Math.max(1, Math.floor(sample.length / 500));
+      const sub = [];
+      for (let i = 0; i < sample.length; i += stride) {
+        sub.push(sample[i]);
+      }
+      sample = sub;
+    }
+
+    const m = sample.length;
+    const uArr = new Float64Array(m);
+    const vArr = new Float64Array(m);
+    const uSorted = new Float64Array(m);
+    const vSorted = new Float64Array(m);
+    const trimQ = m >= 50 ? 0.015 : (m >= 25 ? 0.01 : 0.0);
+    const loIdx = Math.floor((m - 1) * trimQ);
+    const hiIdx = Math.max(loIdx + 1, Math.min(m - 1, Math.ceil((m - 1) * (1 - trimQ))));
+    const elongatedBox = absL > 0.6 && absW > 0.6 && (absL / absW >= 1.35 || absW / absL >= 1.35);
+    const boxLongIsX = absL >= absW;
 
     const evalAngle = (deltaRad) => {
       const c = Math.cos(deltaRad);
       const s = Math.sin(deltaRad);
-      let minU = Infinity;
-      let maxU = -Infinity;
-      let minV = Infinity;
-      let maxV = -Infinity;
-      const uArr = new Float64Array(sample.length);
-      const vArr = new Float64Array(sample.length);
-      for (let i = 0; i < sample.length; i++) {
+      for (let i = 0; i < m; i++) {
         const x = sample[i][0];
         const y = sample[i][1];
         const u = x * c + y * s;
         const v = -x * s + y * c;
         uArr[i] = u;
         vArr[i] = v;
-        if (u < minU) minU = u;
-        if (u > maxU) maxU = u;
-        if (v < minV) minV = v;
-        if (v > maxV) maxV = v;
+        uSorted[i] = u;
+        vSorted[i] = v;
       }
-      // Closeness-to-L-boundary objective (robust to outliers via bounded min distance)
-      let loss = 0;
-      for (let i = 0; i < sample.length; i++) {
-        const du = Math.min(uArr[i] - minU, maxU - uArr[i]);
-        const dv = Math.min(vArr[i] - minV, maxV - vArr[i]);
+      uSorted.sort();
+      vSorted.sort();
+      const minU = uSorted[loIdx];
+      const maxU = uSorted[hiIdx];
+      const minV = vSorted[loIdx];
+      const maxV = vSorted[hiIdx];
+      const spanU = Math.max(0.05, maxU - minU);
+      const spanV = Math.max(0.05, maxV - minV);
+
+      let closeness = 0;
+      let totalW = 0;
+      for (let i = 0; i < m; i++) {
+        const u = uArr[i];
+        const v = vArr[i];
+        if (u < minU - 0.15 || u > maxU + 0.15 || v < minV - 0.15 || v > maxV + 0.15) continue;
+        const du = Math.min(Math.abs(u - minU), Math.abs(maxU - u));
+        const dv = Math.min(Math.abs(v - minV), Math.abs(maxV - v));
         const dMin = Math.min(du, dv);
-        loss += dMin * dMin;
+        const w = sample[i][2];
+        closeness += w / Math.max(0.075, dMin);
+        totalW += w;
       }
-      const area = Math.max(0.01, (maxU - minU) * (maxV - minV));
-      return loss + area * 0.02;
+      const normClose = totalW > 0 ? closeness / totalW : 0;
+      const areaPenalty = 0.16 * Math.log(1.0 + spanU * spanV);
+      let axisPenalty = 0;
+      if (elongatedBox) {
+        const cloudLongIsU = spanU >= spanV;
+        const cloudRatio = Math.max(spanU, spanV) / Math.max(0.15, Math.min(spanU, spanV));
+        if (cloudRatio >= 1.35 && cloudLongIsU !== boxLongIsX) {
+          axisPenalty = 1.5;
+        }
+      }
+      const tinyReg = (Math.max(absL, absW) < 1.15 || Math.max(spanU, spanV) < 0.85)
+        ? 0.03 * Math.abs((deltaRad * 180) / Math.PI)
+        : 0;
+      return normClose - areaPenalty - axisPenalty - tinyReg;
     };
 
     const maxDeg = Math.max(5, Math.min(44, Number(searchDeg) || 35));
+    const zeroScore = evalAngle(0);
     let bestDeg = 0;
-    let bestScore = Infinity;
+    let bestScore = zeroScore;
     for (let deg = -maxDeg; deg <= maxDeg; deg += 1.0) {
       const sc = evalAngle((deg * Math.PI) / 180);
-      if (sc < bestScore) {
+      if (sc > bestScore) {
         bestScore = sc;
         bestDeg = deg;
       }
     }
     const coarseDeg = bestDeg;
-    for (let deg = coarseDeg - 1.5; deg <= coarseDeg + 1.5; deg += 0.25) {
+    for (let deg = coarseDeg - 1.25; deg <= coarseDeg + 1.25; deg += 0.25) {
+      if (Math.abs(deg) > maxDeg) continue;
       const sc = evalAngle((deg * Math.PI) / 180);
-      if (sc < bestScore) {
+      if (sc > bestScore) {
         bestScore = sc;
         bestDeg = deg;
       }
     }
 
+    if (Math.abs(bestDeg) < 0.5 || (bestScore - zeroScore) < Math.max(0.08, Math.abs(zeroScore) * 0.02)) {
+      bestDeg = 0;
+    }
+
     const deltaRad = (bestDeg * Math.PI) / 180;
-    const newYaw = wrapAngleRad((cuboidPoints[5] || 0) + deltaRad);
-    return { ok: true, pointCount: pts.length, yawRad: newYaw, deltaRad };
+    const newYaw = wrapAngleRad((rz || 0) + deltaRad);
+    return { ok: true, pointCount: pts.length, voxelCount: m, yawRad: newYaw, deltaRad };
   }
 
   function computePriorSizedBox(cuboidPoints, labelName, options = {}) {
@@ -2858,6 +3044,7 @@
     computeSinglePassPointHighlights,
     invertRigid4x4,
     computeMaxRadius2,
+    computeDefaultR2Max,
     normalizeCamerasDict,
     parseRawCalibJson,
     extractCameraKey,

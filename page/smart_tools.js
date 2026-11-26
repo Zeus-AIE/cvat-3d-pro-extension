@@ -75,7 +75,7 @@
     const rt = B.get3DRuntime(activeStore);
     const st = getSelectedMutableState(rt);
     if (!st) {
-      setToast('Chọn 1 cuboid trước khi 🎯 Fit (T)', 'warn');
+      setToast('Chọn 1 cuboid trước khi Fit (T)', 'warn');
       return false;
     }
     const { positions, rawGroundZ, zOffset, settings } = getPositionsAndGround(rt);
@@ -99,7 +99,7 @@
     await B.updateCuboidPoints(activeStore, st, res.points);
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
     const [, , , , , , l, w, h] = res.points;
-    setToast(`🎯 Fit (${res.inlierCount} pts): ${l.toFixed(2)}×${w.toFixed(2)}×${h.toFixed(2)}m`, 'ok');
+    setToast(`⊹ Fit (${res.inlierCount} pts): ${l.toFixed(2)}×${w.toFixed(2)}×${h.toFixed(2)}m`, 'ok');
     return true;
   }
 
@@ -108,7 +108,7 @@
     const rt = B.get3DRuntime(activeStore);
     const st = getSelectedMutableState(rt);
     if (!st) {
-      setToast('Chọn 1 cuboid trước khi 🧭 Yaw (Y)', 'warn');
+      setToast('Chọn 1 cuboid trước khi Yaw (Y)', 'warn');
       return false;
     }
     const { positions, zOffset } = getPositionsAndGround(rt);
@@ -120,12 +120,16 @@
       setToast(`Yaw bỏ qua: chỉ có ${res.pointCount} điểm`, 'warn');
       return false;
     }
+    if (Math.abs(res.deltaRad) < 1e-4) {
+      setToast('⌖ Hướng hộp đã thẳng theo point trong box (0.0°)', 'ok', 2200);
+      return true;
+    }
     const nextPoints = [...basePts];
     nextPoints[5] = res.yawRad;
     await B.updateCuboidPoints(activeStore, st, nextPoints);
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
     const degDelta = (res.deltaRad * 180) / Math.PI;
-    setToast(`🧭 Yaw aligned: ${degDelta >= 0 ? '+' : ''}${degDelta.toFixed(1)}°`, 'ok');
+    setToast(`⌖ Yaw aligned: ${degDelta >= 0 ? '+' : ''}${degDelta.toFixed(1)}° (${res.pointCount} pts)`, 'ok');
     return true;
   }
 
@@ -183,9 +187,9 @@
     if (changed === 1) {
       const u = pendingUpdates[0];
       const [, , , , , , l, w, h] = u.nextPoints;
-      setToast(`📐 Prior (${u.labelName}): ${l.toFixed(2)}×${w.toFixed(2)}×${h.toFixed(2)}m`, 'ok');
+      setToast(`◫ Prior (${u.labelName}): ${l.toFixed(2)}×${w.toFixed(2)}×${h.toFixed(2)}m`, 'ok');
     } else if (changed > 1) {
-      setToast(`📐 Đã áp Prior cho ${changed}/${candidates.length} box`, 'ok');
+      setToast(`◫ Đã áp Prior cho ${changed}/${candidates.length} box`, 'ok');
     } else {
       setToast('Không lưu được kích thước Prior cho box đã chọn', 'warn');
     }
@@ -202,7 +206,7 @@
     }
     const livePts = getLivePointsForState(rt, st);
     copiedDims = [Math.abs(livePts[6]), Math.abs(livePts[7]), Math.abs(livePts[8])];
-    setToast(`📋 Copied ${copiedDims.map((n) => n.toFixed(2)).join('×')}m (Alt+V để dán)`, 'ok');
+    setToast(`◫ Copied ${copiedDims.map((n) => n.toFixed(2)).join('×')}m (Alt+V để dán)`, 'ok');
     return true;
   }
 
@@ -227,7 +231,7 @@
 
     await B.updateCuboidPoints(activeStore, st, finalPts);
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
-    setToast(`📋 Pasted ${copiedDims.map((n) => n.toFixed(2)).join('×')}m`, 'ok');
+    setToast(`◫ Pasted ${copiedDims.map((n) => n.toFixed(2)).join('×')}m`, 'ok');
     return true;
   }
 
@@ -267,13 +271,13 @@
       const dimsStr = res.dims.map((n) => n.toFixed(2)).join('×');
       if (res.updatedKeyframes > 0) {
         setToast(
-          `🔗 Track #${res.clientID} (${res.label}): đồng bộ ${dimsStr}m → ${res.updatedKeyframes}/${res.totalKeyframes} keyframe`,
+          `⇄ Track #${res.clientID} (${res.label}): đồng bộ ${dimsStr}m → ${res.updatedKeyframes}/${res.totalKeyframes} keyframe`,
           'ok',
           4500,
         );
       } else {
         setToast(
-          `🔗 Track #${res.clientID}: cả ${res.totalKeyframes} keyframe đã cùng cỡ ${dimsStr}m`,
+          `⇄ Track #${res.clientID}: cả ${res.totalKeyframes} keyframe đã cùng cỡ ${dimsStr}m`,
           'ok',
           3600,
         );
@@ -316,7 +320,7 @@
     if (!issues.length) {
       qaCursor = -1;
       lastQaTargetId = null;
-      setToast('✅ QA Frame OK: Không phát hiện lỗi rõ ràng!', 'ok');
+      setToast('✓ QA Frame OK: Không phát hiện lỗi rõ ràng', 'ok');
       return null;
     }
     qaCursor = (qaCursor + 1) % issues.length;
@@ -336,7 +340,7 @@
       }
     }
 
-    setToast(`⚡ QA ${qaCursor + 1}/${issues.length}: [${issue.tag}] #${issue.clientID} ${issue.label} — ${issue.detail}`, 'warn', 5000);
+    setToast(`✓ QA ${qaCursor + 1}/${issues.length}: [${issue.tag}] #${issue.clientID} ${issue.label} — ${issue.detail}`, 'warn', 5000);
     return issue;
   }
 
@@ -369,7 +373,7 @@
       victims.map((v) => v.clientID),
     );
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
-    setToast(`🗑 Đã xóa ${deleted} box >${limitM}m`, 'ok');
+    setToast(`✕ Đã xóa ${deleted} box >${limitM}m`, 'ok');
     return deleted;
   }
 
@@ -424,7 +428,7 @@
         orientingIds.delete(st.clientID);
       });
       if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
-      setToast(`🧭 Box mới #${st.clientID}: hướng ${targetDeg > 0 ? '+' : ''}${targetDeg}° theo Guideline`, 'ok', 2800);
+      setToast(`⌖ Box mới #${st.clientID}: hướng ${targetDeg > 0 ? '+' : ''}${targetDeg}° theo Guideline`, 'ok', 2800);
     }
   }
 
@@ -472,13 +476,13 @@
     const rt = B.get3DRuntime(activeStore);
     const st = getSelectedMutableState(rt);
     if (!st) {
-      setToast('Chọn 1 cuboid mẫu để lấy góc Guideline (🎯 Lấy góc)', 'warn');
+      setToast('Chọn 1 cuboid mẫu để lấy góc Guideline (⌖ Lấy góc)', 'warn');
       return null;
     }
     const livePts = getLivePointsForState(rt, st);
     const deg = M.normalizeYawDeg(((Number(livePts[5]) || 0) * 180) / Math.PI);
     B.updateSettings({ newBoxYawDeg: deg });
-    setToast(`🧭 Hướng tạo box mới = ${deg > 0 ? '+' : ''}${deg}° (lấy từ #${st.clientID})`, 'ok', 3200);
+    setToast(`⌖ Hướng tạo box mới = ${deg > 0 ? '+' : ''}${deg}° (lấy từ #${st.clientID})`, 'ok', 3200);
     return deg;
   }
 
@@ -501,7 +505,7 @@
     }
     await B.updateCuboidPoints(activeStore, st, nextPts);
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
-    setToast(`🧭 Đã đặt hướng box #${st.clientID} → ${targetDeg > 0 ? '+' : ''}${targetDeg}°`, 'ok', 2400);
+    setToast(`⌖ Đã đặt hướng box #${st.clientID} → ${targetDeg > 0 ? '+' : ''}${targetDeg}°`, 'ok', 2400);
     return true;
   }
 

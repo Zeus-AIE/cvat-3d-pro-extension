@@ -96,9 +96,9 @@
     if (smart && typeof smart.notifyToast === 'function' && saved > 0) {
       if (updates.length === 1 && lastSnap) {
         const sign = lastSnap.deltaZ >= 0 ? '+' : '';
-        smart.notifyToast(`⬇ Đã đặt sát nền đất (Z=${lastSnap.groundZ.toFixed(2)}m, dịch ${sign}${lastSnap.deltaZ.toFixed(2)}m)`, 'ok');
+        smart.notifyToast(`↓ Đã đặt sát nền đất (Z=${lastSnap.groundZ.toFixed(2)}m, dịch ${sign}${lastSnap.deltaZ.toFixed(2)}m)`, 'ok');
       } else {
-        smart.notifyToast(`⬇ Đã đặt ${saved}/${targets.length} box sát nền đất giả`, 'ok');
+        smart.notifyToast(`↓ Đã đặt ${saved}/${targets.length} box sát nền đất giả`, 'ok');
       }
     }
     return saved;
@@ -216,8 +216,8 @@
       if (smart && typeof smart.notifyToast === 'function') {
         smart.notifyToast(
           nextOn
-            ? '🌐 Nền mặt đất giả: BẬT (kéo Mờ / Z+ ở bảng phải)'
-            : '🌐 Nền mặt đất giả: TẮT',
+            ? '⊞ Nền mặt đất giả: BẬT (kéo Mờ / Z+ ở bảng phải)'
+            : '⊞ Nền mặt đất giả: TẮT',
           'info',
         );
       }

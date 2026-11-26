@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "CVAT 3D Pro — UI, HUD, Smart Fit & 3D→2D Projection",
-  "version": "2.0.0",
-  "description": "Anti-flicker cuboid, độ sáng & 5 kiểu box, màu theo chiều cao, Smart Fit (T)/Yaw (Y)/Ground (B)/Prior/QA (Q), HUD & chiếu 3D→2D cho CVAT Online & Local.",
+  "name": "CVAT 3D Pro",
+  "version": "2.1.0",
+  "description": "Precision 3D Point Cloud cuboid annotation suite for CVAT: anti-flicker GPU shader, local ground surface, sunken detector, ortho axis-locked gizmos & 3D-to-2D projection.",
   "permissions": [
     "storage"
   ],
@@ -30,7 +30,6 @@
   "content_scripts": [
     {
       "matches": [
-        "https://cvat.edufun.ai/*",
         "https://app.cvat.ai/*",
         "https://*.cvat.ai/*",
         "https://*/*",
@@ -45,7 +44,6 @@
     },
     {
       "matches": [
-        "https://cvat.edufun.ai/*",
         "https://app.cvat.ai/*",
         "https://*.cvat.ai/*",
         "https://*/*",
