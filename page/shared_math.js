@@ -3742,12 +3742,18 @@
         }
       }
     } else {
-      const outsideClusters = clusters.filter((cl) => cl.rawPts >= 3 && cl.spanLx <= L + 1.8 && cl.spanLy <= W + 1.5);
-      if (!outsideClusters.length) {
-        return { ok: false, reason: 'no_valid_cluster', pointCount: candPts.length, points: cuboidPoints };
+      const rawInBoxNodes = nodes.filter((nd) => nd.inBox);
+      const rawInBoxPts = rawInBoxNodes.reduce((acc, nd) => acc + nd.cnt, 0);
+      if (rawInBoxNodes.length >= 2 && rawInBoxPts >= 3) {
+        targetNodes = rawInBoxNodes;
+      } else {
+        const outsideClusters = clusters.filter((cl) => cl.rawPts >= 3 && cl.spanLx <= L + 1.8 && cl.spanLy <= W + 1.5);
+        if (!outsideClusters.length) {
+          return { ok: false, reason: 'no_valid_cluster', pointCount: candPts.length, points: cuboidPoints };
+        }
+        outsideClusters.sort((a, b) => a.dist - b.dist || b.rawPts - a.rawPts);
+        targetNodes = outsideClusters[0].nodes;
       }
-      outsideClusters.sort((a, b) => a.dist - b.dist || b.rawPts - a.rawPts);
-      targetNodes = outsideClusters[0].nodes;
     }
 
     if (targetNodes.length < 2) {
@@ -3766,10 +3772,14 @@
     my /= targetNodes.length;
 
     const pad = 0.025;
-    const robustMin = (sorted) => (sorted.length >= 8 && (sorted[1] - sorted[0]) > 0.28) ? sorted[1] : sorted[0];
+    const robustMin = (sorted) => (
+      sorted.length >= 6 && (sorted[1] - sorted[0]) > 0.28 && (sorted[2] - sorted[1]) <= 0.18
+    ) ? sorted[1] : sorted[0];
     const robustMax = (sorted) => {
       const m = sorted.length;
-      return (m >= 8 && (sorted[m - 1] - sorted[m - 2]) > 0.28) ? sorted[m - 2] : sorted[m - 1];
+      return (
+        m >= 6 && (sorted[m - 1] - sorted[m - 2]) > 0.28 && (sorted[m - 2] - sorted[m - 3]) <= 0.18
+      ) ? sorted[m - 2] : sorted[m - 1];
     };
 
     const evaluateYaw = (yawRad) => {
@@ -3799,7 +3809,7 @@
       const sYEgo = egoV >= 0 ? 1 : -1;
 
       const bumperOnly = spanU < Math.min(0.60, L * 0.20) && Math.abs(egoV) < 0.35 * egoNorm;
-      const sideOnly = spanV < Math.min(0.50, W * 0.25);
+      const sideOnly = !bumperOnly && spanV < Math.min(0.50, W * 0.25);
 
       let bestCandidate = null;
       const sXChoices = bumperOnly ? [sXEgo] : (sideOnly ? [0] : [-1, 1]);
@@ -3843,7 +3853,7 @@
             const dL = bumperOnly ? dU : (sideOnly ? dV : Math.min(dU, dV));
             const outU = ui < uLo ? (uLo - ui) : (ui > uHi ? (ui - uHi) : 0);
             const outV = vi < vLo ? (vLo - vi) : (vi > vHi ? (vi - vHi) : 0);
-            loss += Math.min(dL, 0.35) + (outU + outV) * 3.0;
+            loss += Math.min(dL, 0.25) + (outU + outV) * 3.0;
           }
           const meanLoss = loss / targetNodes.length;
           const egoMismatchX = sX !== 0 && sX * egoU < -0.15 * egoNorm ? 0.04 : 0;

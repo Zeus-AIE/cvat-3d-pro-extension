@@ -2588,7 +2588,53 @@ runTest('lshape_corner_snap_for_sparse_tracking_cuboids', () => {
   assert.strictEqual(outRes.ok, true);
   assert.ok(Math.hypot(outRes.points[0] - 15.8, outRes.points[1] - 3.5) < 0.08);
 
-  // 4. Wiring checks for KeyA, dock button & smart_tools
+  // 4. Pure rear bumper only straight ahead (y = 0) -> mode 'bumper', err < 0.04m
+  const bumperRoad = makeRoadPts(() => -1.7);
+  for (let i = 0; i < 9; i++) {
+    const ly = -0.88 + (1.76 * i) / 8;
+    bumperRoad.push(18.0 - 2.23, 0.1 + ly, -1.1);
+  }
+  const bumperRes = M.computeLShapeCornerSnap(
+    new Float32Array(bumperRoad),
+    [15.5, 0.0, -0.9, 0, 0, 0, 4.5, 1.9, 1.55],
+    { fallbackGroundZ: -1.7 },
+  );
+  assert.strictEqual(bumperRes.ok, true);
+  assert.strictEqual(bumperRes.mode, 'bumper');
+  assert.ok(Math.hypot(bumperRes.points[0] - 18.0, bumperRes.points[1] - 0.1) < 0.04);
+
+  // 5. Pure sparse side wall only (0.8m dot spacing across 12.0m of 12.6m bus at x=0.2, y=8.4)
+  const sideRoad = makeRoadPts(() => -1.7);
+  for (let i = 0; i <= 15; i++) {
+    const lx = -6.0 + (12.0 * i) / 15;
+    sideRoad.push(0.2 + lx, 8.4 - 1.58, -0.9);
+  }
+  const sideRes = M.computeLShapeCornerSnap(
+    new Float32Array(sideRoad),
+    [0.0, 7.8, -0.2, 0, 0, 0, 12.6, 3.2, 3.0],
+    { fallbackGroundZ: -1.7 },
+  );
+  assert.strictEqual(sideRes.ok, true);
+  assert.strictEqual(sideRes.mode, 'side');
+  assert.ok(Math.hypot(sideRes.points[0] - 0.2, sideRes.points[1] - 8.4) < 0.04);
+
+  // 6. Lone noise spike 0.45m in front of 18-pt bus bumper -> err < 0.05m & yaw err < 0.5 deg
+  const noisyRoad = busRoad.slice();
+  noisyRoad.push(trueX + cT * (-6.75), trueY + sT * (-6.75), -1.7 + 0.04 * trueX + 0.8);
+  const noisyRes = M.computeLShapeCornerSnap(new Float32Array(noisyRoad), oldBus16, { fallbackGroundZ: -1.7 });
+  assert.strictEqual(noisyRes.ok, true);
+  assert.ok(Math.hypot(noisyRes.points[0] - trueX, noisyRes.points[1] - trueY) < 0.05);
+  assert.ok(Math.abs(wrapRad(noisyRes.points[5] - trueYaw)) * (180 / Math.PI) < 0.5);
+
+  // 7. Empty occluded region returns ok: false safely without teleporting
+  const emptyRes = M.computeLShapeCornerSnap(
+    new Float32Array(busRoad),
+    [-16, -16, -0.9, 0, 0, 0, 4.5, 1.9, 1.55],
+    { fallbackGroundZ: -1.7 },
+  );
+  assert.strictEqual(emptyRes.ok, false);
+
+  // 8. Wiring checks for KeyA, dock button & smart_tools
   const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
   const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
   const smartSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'smart_tools.js'), 'utf8');
