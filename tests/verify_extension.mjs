@@ -2029,6 +2029,274 @@ runTest('cvat_local_proj2d_gallery_and_flexible_calib', async () => {
   assert.ok(fs.existsSync(path.join(EXT_DIR, 'tools', 'calib_server.py')));
 });
 
+runTest('tight_fit_preserves_long_bus_sparse_tail_and_roof_height', () => {
+  const buildBusPoints = (yawRad = 0) => {
+    const pts = [];
+    const c = Math.cos(yawRad);
+    const s = Math.sin(yawRad);
+    const pushWorld = (lx, ly, wz) => {
+      pts.push(lx * c - ly * s, lx * s + ly * c, wz);
+    };
+    // Road around z = -1.70
+    for (let x = -14; x <= 14; x += 1.0) {
+      for (let y = -10; y <= 10; y += 1.0) {
+        pushWorld(x, y, -1.70);
+      }
+    }
+    // Dense near body of 12.2m x 3.0m x 2.9m bus: x in [-6.05, +4.35]
+    for (let x = -6.05; x <= 4.36; x += 0.35) {
+      for (const z of [-1.42, -0.75, 0.05, 0.72, 1.14]) {
+        pushWorld(x, -1.48, z);
+      }
+      for (const y of [-1.48, -0.7, 0.2, 1.48]) {
+        pushWorld(x, y, 1.15);
+      }
+    }
+    // Sparse rear/far tail x in [+4.85, +6.06] across a 0.5m window/scan gap (~36 sparse points)
+    for (const x of [4.85, 5.45, 6.06]) {
+      for (const z of [-1.30, -0.35, 0.65, 1.16]) {
+        pushWorld(x, -1.46, z);
+        pushWorld(x, 0.0, z);
+        pushWorld(x, 1.46, z);
+      }
+    }
+    // Lone floating dust outlier far outside box
+    pushWorld(7.0, 0.0, 0.2);
+    return new Float32Array(pts);
+  };
+
+  for (const yaw of [0, 0.6]) {
+    const posArr = buildBusPoints(yaw);
+    const preSizedBox = [0, 0, -0.25, 0, 0, yaw, 12.2, 3.0, 2.9];
+    const fitRes = M.computeTightFitBox(posArr, preSizedBox, {
+      labelName: 'Bus',
+      fallbackGroundZ: -1.70,
+      autoGround: true,
+    });
+    assert.strictEqual(fitRes.ok, true);
+    assert.ok(fitRes.points[6] >= 11.9 && fitRes.points[6] <= 12.6, `Bus length at yaw=${yaw} must not shrink to 10.6m, got ${fitRes.points[6].toFixed(2)}`);
+    assert.ok(fitRes.points[7] >= 2.85 && fitRes.points[7] <= 3.20, `Bus width at yaw=${yaw} got ${fitRes.points[7].toFixed(2)}`);
+    assert.ok(fitRes.points[8] >= 2.80 && fitRes.points[8] <= 3.05, `Bus height from ground to roof at yaw=${yaw} must stay ~2.9m, got ${fitRes.points[8].toFixed(2)}`);
+    const bottomZ = fitRes.points[2] - fitRes.points[8] * 0.5;
+    assert.ok(Math.abs(bottomZ - (-1.70)) < 0.08, `Auto-ground must rest on road -1.70, got ${bottomZ.toFixed(3)}`);
+  }
+});
+
+runTest('realtime_auto360_and_cvat_image_meta_projection', () => {
+  // 1. Official CVAT cvat-image-meta 3x4 extrinsic support
+  const metaCal = M.normalizeCamerasDict({
+    format: 'cvat-image-meta',
+    camera_name: 'CAM_FRONT',
+    camera: {
+      intrinsic_matrix: [[1000, 0, 960], [0, 1000, 540], [0, 0, 1]],
+      distortion_coefficients: [0, 0, 0, 0, 0],
+      image_size: [1920, 1080],
+    },
+    extrinsic_matrix: [[0, -1, 0, 0], [0, 0, -1, 0], [1, 0, 0, 0]],
+  });
+  assert.ok(metaCal && metaCal.cam_front, 'Must normalize official cvat-image-meta format');
+  assert.strictEqual(metaCal.cam_front.T.length, 4);
+  assert.deepStrictEqual(metaCal.cam_front.size, [1920, 1080]);
+
+  // 2. Auto 360 azimuth inference & pinhole camera synthesis
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam_front', 0, 4), 0);
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam_back', 1, 4), 180);
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam_left', 2, 4), 90);
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam_right', 3, 4), -90);
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam01', 0, 4, ['cam01', 'cam02', 'cam03', 'cam04']), 0);
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam02', 1, 4, ['cam01', 'cam02', 'cam03', 'cam04']), -90);
+
+  const frontAuto = M.buildAuto360CameraCalib(1920, 1020, 0, 90, 0);
+  const frontProj = M.projectCamPoint(M.worldToCamPoint([15, 0, 0], frontAuto.T), frontAuto, 1, 1);
+  assert.ok(frontProj && Math.abs(frontProj[0] - 960) < 1e-4 && Math.abs(frontProj[1] - 510) < 1e-4);
+  const leftAuto = M.buildAuto360CameraCalib(1920, 1020, 90, 90, 0);
+  const leftProj = M.projectCamPoint(M.worldToCamPoint([0, 15, 0], leftAuto.T), leftAuto, 1, 1);
+  assert.ok(leftProj && Math.abs(leftProj[0] - 960) < 1e-4 && Math.abs(leftProj[1] - 510) < 1e-4);
+
+  // 3. Synchronous zero-file Auto 360 rendering & dirty-check syncIfDirty
+  const makeEl = (tag) => {
+    const classSet = new Set();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      get className() { return Array.from(classSet).join(' '); },
+      set className(v) {
+        classSet.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+      },
+      textContent: '',
+      children: [],
+      parentElement: null,
+      offsetParent: null,
+      offsetLeft: 0,
+      offsetTop: 0,
+      offsetWidth: 0,
+      offsetHeight: 0,
+      width: 0,
+      height: 0,
+      dataset: {},
+      style: {},
+      _attrs: {},
+      _ctxCalls: [],
+      _rect: { left: 0, top: 0, width: 320, height: 180 },
+      classList: {
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classSet.has(c)) classSet.delete(c);
+            else classSet.add(c);
+          } else if (force) classSet.add(c);
+          else classSet.delete(c);
+        },
+        contains(c) { return classSet.has(c); },
+      },
+      setAttribute(k, v) { this._attrs[k] = String(v); },
+      addEventListener() {},
+      removeEventListener() {},
+      closest(sel) {
+        const parts = sel.split(',').map((s) => s.trim().replace(/^\./, ''));
+        let cur = el;
+        while (cur) {
+          if (parts.some((p) => (cur.className || '').split(/\s+/).includes(p))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      appendChild(ch) { ch.parentElement = el; el.children.push(ch); return ch; },
+      append(...args) { args.forEach((a) => el.appendChild(a)); },
+      remove() {
+        if (el.parentElement) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+          el.parentElement = null;
+        }
+      },
+      getBoundingClientRect() { return el._rect; },
+      getContext() {
+        return {
+          clearRect(...a) { el._ctxCalls.push(['clearRect', ...a]); },
+          save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+          stroke() { el._ctxCalls.push(['stroke']); },
+          fill() {},
+          setLineDash() {},
+          strokeRect(...a) { el._ctxCalls.push(['strokeRect', ...a]); },
+          fillRect() {},
+          fillText(...a) { el._ctxCalls.push(['fillText', ...a]); },
+          measureText(t) { return { width: t.length * 7 }; },
+        };
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const matchSel = (node, s) => s.split(',').some((part) => {
+          const t = part.trim();
+          const cls = (node.className || '').split(/\s+/);
+          if (t === '.cvat-context-image-header') return cls.includes('cvat-context-image-header');
+          if (t === '.cvat-context-image-wrapper') return cls.includes('cvat-context-image-wrapper');
+          if (t === 'canvas.cvat3dpro-proj2d-canvas') return node.tagName === 'CANVAS' && cls.includes('cvat3dpro-proj2d-canvas');
+          if (t === '.cvat3dpro-proj-btn') return cls.includes('cvat3dpro-proj-btn');
+          if (t === '.cvat3dpro-proj-toggle') return cls.includes('cvat3dpro-proj-toggle');
+          if (t === 'canvas.cvat-cuboid-projection-overlay' || t === 'canvas.cvat-cuboid-projection-overlay, .cvat-context-image-proj-controls') {
+            return (node.tagName === 'CANVAS' && cls.includes('cvat-cuboid-projection-overlay')) || cls.includes('cvat-context-image-proj-controls');
+          }
+          if (t.includes(':not(.cvat3dpro-proj2d-canvas)')) {
+            return node.tagName === 'CANVAS' && !cls.includes('cvat3dpro-proj2d-canvas') && !cls.includes('cvat-cuboid-projection-overlay');
+          }
+          return false;
+        });
+        const walk = (node) => {
+          for (const ch of node.children) {
+            if (matchSel(ch, sel)) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return res;
+      },
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  const card = makeEl('div');
+  card.className = 'cvat-context-image-wrapper';
+  const hdr = makeEl('div');
+  hdr.className = 'cvat-context-image-header';
+  hdr.textContent = 'CAM_FRONT';
+  const origCanvas = makeEl('canvas');
+  origCanvas.width = 1920;
+  origCanvas.height = 1020;
+  origCanvas._rect = { left: 100, top: 80, width: 320, height: 180 };
+  card.append(hdr, origCanvas);
+  body.appendChild(card);
+
+  let boxY = 0;
+  const liveSettings = M.sanitizeSettings({ auto360Fallback: true, auto360FovDeg: 90, auto360PitchDeg: 0, auto360YawOffsetDeg: 0 });
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: () => 1,
+    document: {
+      body,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createElement: (t) => makeEl(t),
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      storageGet: async () => ({}),
+      storageSet: async () => true,
+      fetchLocalHttp: async () => ({ ok: false }),
+      get3DRuntime: () => ({ frameFilename: 'f001.pcd', activatedStateID: 1, canvasInstance: {} }),
+      getSettings: () => liveSettings,
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [
+        { clientID: 1, label: 'Car', color: '#22d3ee', points: [15, boxY, -0.5, 0, 0, 0, 4.5, 1.9, 1.55], occluded: false, isActive: true, isLive: false },
+      ],
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), sb);
+
+  // Zero-file immediate synchronous redraw with NO rAF flush needed
+  const drawn1 = sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.strictEqual(drawn1, true);
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.getCalibSource(), 'auto360');
+  const ov = card.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  assert.ok(ov && ov._ctxCalls.some((c) => c[0] === 'stroke'), 'Must immediately project cuboid via Auto 360 without any calib file');
+  const modeBtn = hdr.querySelector('.cvat3dpro-proj-btn');
+  assert.ok(modeBtn && modeBtn.textContent.startsWith('360·'), `Expected 360 prefix badge, got ${modeBtn && modeBtn.textContent}`);
+
+  // Clean no-op dirty check when nothing changed
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), false);
+
+  // Synchronous update when cuboid moves
+  const strokesBefore = ov._ctxCalls.filter((c) => c[0] === 'stroke').length;
+  boxY = 2.5;
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true);
+  assert.ok(ov._ctxCalls.filter((c) => c[0] === 'stroke').length > strokesBefore);
+
+  // Synchronous update on async ImageBitmap resolution change
+  origCanvas.width = 1280;
+  origCanvas.height = 720;
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true);
+  assert.strictEqual(ov.width, 1280);
+
+  // Wiring check in overlay3d_hud.js & main.js & ui_panel.js
+  const hudSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'overlay3d_hud.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'main.js'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  assert.ok(hudSrc.includes('syncIfDirty(activeStore)'));
+  assert.ok(mainSrc.includes('syncIfDirty(store)'));
+  assert.ok(uiSrc.includes('auto360Fallback') && uiSrc.includes('auto360-fov-slider') && uiSrc.includes('auto360-pitch-slider'));
+});
+
 await Promise.all(pendingTests);
 const passed = results.filter((r) => r.passed).length;
 const failed = results.filter((r) => !r.passed);

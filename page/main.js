@@ -61,14 +61,15 @@
         window.__CVAT3DPRO_SMART__.handleStoreChangeForAutoOrient(store);
       }
       const sig = `${rt.job.id}|${rt.frameNumber}|${rt.activatedStateID}|${rt.states.length}`;
+      const p2d = isProj2DEnabled() ? window.__CVAT3DPRO_PROJ2D__ : null;
+      if (p2d) {
+        if (typeof p2d.syncIfDirty === 'function') p2d.syncIfDirty(store);
+        else p2d.scheduleRenderAll();
+      }
       if (sig !== lastStateSig) {
         lastStateSig = sig;
-        if (isProj2DEnabled() && window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
         if (window.__CVAT3DPRO_UI__) window.__CVAT3DPRO_UI__.ensureMounted();
         if (window.__CVAT3DPRO_NUDGE__) window.__CVAT3DPRO_NUDGE__.injectFrontHeaderBadge();
-      } else if (isProj2DEnabled() && window.__CVAT3DPRO_PROJ2D__) {
-        // Cuboid coordinates might have changed on same count/frame
-        window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
       }
     });
   }
@@ -96,7 +97,10 @@
     } else {
       if (window.__CVAT3DPRO_UI__) window.__CVAT3DPRO_UI__.ensureMounted();
       if (window.__CVAT3DPRO_NUDGE__) window.__CVAT3DPRO_NUDGE__.injectFrontHeaderBadge();
-      if (isProj2DEnabled() && window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+      if (isProj2DEnabled() && window.__CVAT3DPRO_PROJ2D__) {
+        if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(store);
+        else window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+      }
     }
   }
 

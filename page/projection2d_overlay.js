@@ -1,8 +1,8 @@
 /* 3D -> 2D Camera Context Image Projection Overlay Module (MAIN world)
  * - Exact pixel-aligned projection over CVAT Context Image & Gallery thumbnails
  * - Syncs Selected 2D with CVAT host's 'Project selected cuboid only' checkbox when present
- * - Supports offline uploaded calib.json OR optional http://127.0.0.1:5055/api/vf3d/calib
- * - Live 60 FPS sync during 3D/ortho drags, viewport resize & live-preview events
+ * - Zero-file instant Auto 360° fallback + auto upgrade from cvat-image-meta, :5055 bridge, or calib.json
+ * - Synchronous redraw on 3D edits + VSync-locked dirty-check sync during 3D/ortho drags (no FPS cap)
  */
 (() => {
   const M = window.__CVAT3DPRO_MATH__;
@@ -12,10 +12,12 @@
   const PROJ_MODE_KEY = 'vf3d_projection_mode';
   const MODE_LABELS = { '3d+2d': '3D+2D', '3d': '3D', '2d': '2D', off: 'OFF' };
   const MODE_ORDER = ['3d+2d', '3d', '2d', 'off'];
+  const REMOTE_FAIL_RETRY_MS = 4000;
 
   let storedCalib = null;
   const remoteCalibCache = new Map();
   const remoteInflight = new Map();
+  const remoteFailUntilMap = new Map();
   let calibBridgeUrl = B.CALIB_URL_DEFAULT;
   const hitsByCanvas = new WeakMap();
   let rafSyncPending = false;
@@ -23,6 +25,9 @@
   let boundAppearanceListener = false;
   let boundLiveListeners = false;
   let lastActiveMode = '3d+2d';
+  let activeCalibSource = 'none'; // 'exact' | 'auto360' | 'none'
+  let calibVersion = 0;
+  let lastSyncSig = '';
   const isDisabledOnHost = () => typeof B.isCvatOnlineHost === 'function' && B.isCvatOnlineHost();
 
   function getProjMode() {
@@ -69,7 +74,8 @@
     const data = await B.storageGet([B.CALIB_MEM_KEY, 'cvat3dpro_calib_url']);
     storedCalib = data[B.CALIB_MEM_KEY] || null;
     calibBridgeUrl = (data.cvat3dpro_calib_url || B.CALIB_URL_DEFAULT).replace(/\/+$/, '');
-    scheduleRenderAll();
+    calibVersion++;
+    renderAllNow();
   }
 
   function parseSeqFromFrameName(frameFilename) {
@@ -77,7 +83,7 @@
     return m ? String(Number(m[1])) : null;
   }
 
-  async function resolveFrameCalib(frameFilename) {
+  function resolveFrameCalibSync(frameFilename) {
     if (storedCalib) {
       const seq = parseSeqFromFrameName(frameFilename);
       if (seq && storedCalib.bySeq && storedCalib.bySeq[seq]) {
@@ -87,26 +93,38 @@
         return storedCalib.defaultCameras;
       }
     }
-    if (!frameFilename) return null;
-    if (remoteCalibCache.has(frameFilename)) {
+    if (frameFilename && remoteCalibCache.has(frameFilename)) {
       return remoteCalibCache.get(frameFilename);
     }
-    if (remoteInflight.has(frameFilename)) {
-      return remoteInflight.get(frameFilename);
-    }
+    return null;
+  }
+
+  function probeRemoteCalib(frameFilename) {
+    if (!frameFilename || remoteCalibCache.has(frameFilename) || remoteInflight.has(frameFilename)) return;
+    const failUntil = remoteFailUntilMap.get(frameFilename) || 0;
+    if (Date.now() < failUntil) return;
+    if (typeof B.fetchLocalHttp !== 'function') return;
+
     const url = `${calibBridgeUrl}/api/vf3d/calib?frame=${encodeURIComponent(frameFilename)}`;
     const p = B.fetchLocalHttp(url, { method: 'GET', timeoutMs: 2500 })
       .then((res) => {
         if (res && res.ok && res.data && res.data.cameras) {
           remoteCalibCache.set(frameFilename, res.data.cameras);
+          remoteFailUntilMap.delete(frameFilename);
+          calibVersion++;
+          renderAllNow();
+          window.dispatchEvent(new CustomEvent('cvat:vf3d-proj-mode', { detail: getProjMode() }));
           return res.data.cameras;
         }
+        remoteFailUntilMap.set(frameFilename, Date.now() + REMOTE_FAIL_RETRY_MS);
         return null;
       })
-      .catch(() => null)
+      .catch(() => {
+        remoteFailUntilMap.set(frameFilename, Date.now() + REMOTE_FAIL_RETRY_MS);
+        return null;
+      })
       .finally(() => remoteInflight.delete(frameFilename));
     remoteInflight.set(frameFilename, p);
-    return p;
   }
 
   function detectCamKeyForCard(card, camsMap, isGallery = false) {
@@ -177,16 +195,23 @@
     }
   }
 
-  function syncHeaderControlLabels(mode) {
+  function syncHeaderControlLabels(mode, calibSource = activeCalibSource) {
     const isActive = mode !== 'off';
+    const baseLabel = MODE_LABELS[mode] || '3D+2D';
+    const isAuto = calibSource === 'auto360' && isActive;
     document.querySelectorAll('.cvat3dpro-proj-toggle').forEach((btn) => {
       btn.classList.toggle('active', isActive);
       btn.setAttribute('aria-pressed', String(isActive));
-      btn.title = isActive ? 'Tạm ẩn chiếu 3D→2D' : 'Hiện lại chiếu 3D→2D';
+      btn.title = isActive
+        ? (isAuto ? 'Tạm ẩn chiếu 3D→2D (Auto 360°)' : 'Tạm ẩn chiếu 3D→2D')
+        : 'Hiện lại chiếu 3D→2D';
     });
     document.querySelectorAll('.cvat3dpro-proj-btn').forEach((btn) => {
       btn.classList.toggle('active', isActive);
-      btn.textContent = MODE_LABELS[mode] || '3D+2D';
+      btn.textContent = isAuto ? `360·${baseLabel}` : baseLabel;
+      btn.title = isAuto
+        ? 'Đang dùng Auto 360° ước lượng tức thì (tinh chỉnh Yaw/FOV ở tab 2D hoặc nạp calib.json)'
+        : 'Đổi chế độ chiếu 3D → 2D (3D+2D / 3D / 2D / OFF)';
     });
   }
 
@@ -284,8 +309,14 @@
     }
   }
 
-  async function renderAll() {
-    rafSyncPending = false;
+  function cardHasHostProjectionOverlay(card) {
+    return Boolean(
+      card.querySelector('canvas.cvat-cuboid-projection-overlay')
+      || card.querySelector('.cvat-context-image-proj-controls'),
+    );
+  }
+
+  function renderAllNow() {
     if (isDisabledOnHost()) {
       stopProjection2D();
       return;
@@ -294,8 +325,13 @@
     const rt = B.get3DRuntime(currentStore);
     if (!rt) return;
 
-    const camsMap = await resolveFrameCalib(rt.frameFilename);
+    const exactCamsMap = resolveFrameCalibSync(rt.frameFilename);
+    if (!exactCamsMap) {
+      probeRemoteCalib(rt.frameFilename);
+    }
+
     const settings = B.getSettings();
+    const allowAuto360 = settings.auto360Fallback !== false;
     const host = B.detectHostAppearanceFeatures();
     const selectedOnly = host.hasSelectedOnly
       ? B.getHostSelectedOnlyChecked()
@@ -307,15 +343,40 @@
       cuboids = cuboids.filter((c) => c.isActive || c.isLive);
     }
 
+    let usedExact = false;
+    let usedAuto360 = false;
+
     const renderCards = (nodes, isGallery) => {
-      nodes.forEach((card) => {
+      const nodeArr = Array.from(nodes || []);
+      const cardKeys = nodeArr.map((card, idx) => (
+        detectCamKeyForCard(card, exactCamsMap, isGallery) || `cam${String(idx + 1).padStart(2, '0')}`
+      ));
+
+      nodeArr.forEach((card, idx) => {
         const origCanvas = findOrigContextCanvas(card);
         if (!origCanvas) return;
 
-        const camKey = detectCamKeyForCard(card, camsMap, isGallery);
-        const camCal = camsMap && camKey ? camsMap[camKey] : null;
-        if (!camsMap || mode === 'off' || !camCal) {
-          clearStaleOverlays(card, !camsMap);
+        const hasHostProj = cardHasHostProjectionOverlay(card);
+        const camKey = cardKeys[idx];
+        let camCal = exactCamsMap && camKey ? exactCamsMap[camKey] : null;
+        if (camCal) {
+          usedExact = true;
+        } else if (!exactCamsMap && mode !== 'off' && allowAuto360 && !hasHostProj) {
+          const baseAz = M.inferAuto360AzimuthDeg(camKey, idx, nodeArr.length, cardKeys);
+          const finalAz = M.normalizeYawDeg(baseAz + (Number(settings.auto360YawOffsetDeg) || 0));
+          camCal = M.buildAuto360CameraCalib(
+            origCanvas.width,
+            origCanvas.height,
+            finalAz,
+            settings.auto360FovDeg,
+            settings.auto360PitchDeg,
+          );
+          usedAuto360 = true;
+        }
+
+        if (mode === 'off' || !camCal) {
+          const clearControls = !exactCamsMap && (!allowAuto360 || hasHostProj);
+          clearStaleOverlays(card, clearControls);
           return;
         }
 
@@ -325,7 +386,7 @@
         if (!ctx) return;
         ctx.clearRect(0, 0, overlay.width, overlay.height);
 
-        const rectW = overlay.getBoundingClientRect().width;
+        const rectW = typeof overlay.getBoundingClientRect === 'function' ? overlay.getBoundingClientRect().width : 0;
         const compact = isGallery || (rectW > 0 && rectW < 520);
         const hits = M.drawProjectedCuboidsOnCanvas(
           ctx,
@@ -346,9 +407,70 @@
 
     renderCards(document.querySelectorAll('.cvat-context-image-wrapper'), false);
     renderCards(document.querySelectorAll('.cvat-context-image-gallery-item'), true);
-    if (camsMap) {
-      syncHeaderControlLabels(mode);
+    activeCalibSource = usedExact ? 'exact' : (usedAuto360 ? 'auto360' : 'none');
+    if (activeCalibSource !== 'none') {
+      syncHeaderControlLabels(mode, activeCalibSource);
     }
+  }
+
+  function renderAll() {
+    rafSyncPending = false;
+    renderAllNow();
+  }
+
+  function computeSyncSig(targetStore) {
+    const rt = B.get3DRuntime(targetStore);
+    if (!rt) return '';
+
+    const settings = B.getSettings();
+    const mode = getProjMode();
+    const host = B.detectHostAppearanceFeatures();
+    const selectedOnly = host.hasSelectedOnly
+      ? B.getHostSelectedOnlyChecked()
+      : Boolean(settings.projectSelectedOnly);
+    const cuboids = B.getCuboidsWithLiveTransforms(targetStore, rt.canvasInstance);
+
+    let boxSig = '';
+    for (let i = 0; i < cuboids.length; i++) {
+      const c = cuboids[i];
+      if (!c || !c.points || c.points.length < 9) continue;
+      if (selectedOnly && !c.isActive && !c.isLive) continue;
+      boxSig += `${c.clientID}:${c.isActive ? 1 : 0}:${c.isLive ? 1 : 0}:`;
+      for (let j = 0; j < 9; j++) {
+        boxSig += `${Math.round((Number(c.points[j]) || 0) * 1000)},`;
+      }
+      boxSig += ';';
+    }
+
+    const wrappers = document.querySelectorAll('.cvat-context-image-wrapper');
+    const gallery = document.querySelectorAll('.cvat-context-image-gallery-item');
+    let canvasSig = `${wrappers.length}/${gallery.length}:`;
+    const appendCanvasSig = (list) => {
+      list.forEach((card) => {
+        const oc = findOrigContextCanvas(card);
+        if (oc) {
+          const ov = card.querySelector('canvas.cvat3dpro-proj2d-canvas');
+          canvasSig += `${oc.width}x${oc.height}:${cardHasHostProjectionOverlay(card) ? 1 : 0}:${ov ? 1 : 0},`;
+        }
+      });
+    };
+    appendCanvasSig(wrappers);
+    appendCanvasSig(gallery);
+
+    return `${rt.frameFilename || ''}|${rt.activatedStateID}|${mode}|${calibVersion}|${settings.auto360Fallback !== false ? 1 : 0}|${settings.auto360FovDeg}|${settings.auto360YawOffsetDeg}|${settings.auto360PitchDeg}|${selectedOnly ? 1 : 0}|${settings.showDistanceToEgo ? 1 : 0}|${settings.highlightOutOfRangeM}|${canvasSig}|${boxSig}`;
+  }
+
+  function syncIfDirty(store) {
+    if (isDisabledOnHost()) return false;
+    if (store && !currentStore) currentStore = store;
+    const targetStore = store || currentStore;
+    if (!targetStore) return false;
+
+    const sig = computeSyncSig(targetStore);
+    if (!sig || sig === lastSyncSig) return false;
+    renderAllNow();
+    lastSyncSig = computeSyncSig(targetStore);
+    return true;
   }
 
   function scheduleRenderAll() {
@@ -407,28 +529,34 @@
     if (parsedFiles === 0) return null;
     const nextStore = { defaultCameras, bySeq: mergedBySeq };
     storedCalib = nextStore;
+    calibVersion++;
     await B.storageSet({ [B.CALIB_MEM_KEY]: nextStore });
-    scheduleRenderAll();
+    renderAllNow();
     return getCalibSummary();
   }
 
   async function clearCalibStore() {
     storedCalib = null;
     remoteCalibCache.clear();
+    remoteFailUntilMap.clear();
+    calibVersion++;
     await B.storageSet({ [B.CALIB_MEM_KEY]: null });
-    scheduleRenderAll();
+    renderAllNow();
   }
 
   function onStorageChanged(ev) {
     const updated = (ev && ev.detail) || {};
     if (B.CALIB_MEM_KEY in updated) {
       storedCalib = updated[B.CALIB_MEM_KEY] || null;
-      scheduleRenderAll();
+      calibVersion++;
+      renderAllNow();
     }
     if ('cvat3dpro_calib_url' in updated) {
       calibBridgeUrl = (updated.cvat3dpro_calib_url || B.CALIB_URL_DEFAULT).replace(/\/+$/, '');
       remoteCalibCache.clear();
-      scheduleRenderAll();
+      remoteFailUntilMap.clear();
+      calibVersion++;
+      renderAllNow();
     }
   }
 
@@ -479,6 +607,8 @@
 
   function stopProjection2D() {
     currentStore = null;
+    activeCalibSource = 'none';
+    lastSyncSig = '';
     window.removeEventListener(B.SETTINGS_EVENT, scheduleRenderAll);
     window.removeEventListener('cvat:vf3d-proj-mode', scheduleRenderAll);
     window.removeEventListener('cvat:3d-live-preview', scheduleRenderAll);
@@ -501,6 +631,9 @@
     startProjection2D,
     stopProjection2D,
     scheduleRenderAll,
+    renderAllNow,
+    syncIfDirty,
+    getCalibSource: () => activeCalibSource,
     getProjMode,
     setProjMode,
     cycleProjMode,

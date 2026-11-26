@@ -157,8 +157,120 @@
       return sel;
     };
 
+    function makeSliderStepperRow(cfg) {
+      const row = document.createElement('div');
+      row.className = 'cvat3dpro-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'cvat3dpro-row-label';
+      lbl.textContent = cfg.label;
+
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.className = 'cvat3dpro-slider';
+      slider.dataset.role = cfg.sliderRole;
+      slider.setAttribute('aria-label', cfg.ariaLabel);
+      slider.min = String(cfg.min);
+      slider.max = String(cfg.max);
+      slider.step = String(cfg.sliderStep);
+      if (cfg.title) slider.title = cfg.title;
+      slider.value = String(cfg.initialValue);
+
+      const stepper = document.createElement('div');
+      stepper.className = 'cvat3dpro-stepper';
+
+      const decBtn = document.createElement('button');
+      decBtn.type = 'button';
+      decBtn.className = 'cvat3dpro-step-btn';
+      decBtn.textContent = '−';
+      decBtn.setAttribute('aria-label', `Giảm ${cfg.ariaLabel}`);
+      decBtn.title = `Giảm ${cfg.clickStep} (Shift+Click: ${cfg.shiftStep})`;
+
+      const numInput = document.createElement('input');
+      numInput.type = 'number';
+      numInput.className = 'cvat3dpro-step-input';
+      numInput.dataset.role = cfg.inputRole;
+      numInput.setAttribute('aria-label', `Nhập trực tiếp ${cfg.ariaLabel}`);
+      numInput.min = String(cfg.min);
+      numInput.max = String(cfg.max);
+      numInput.step = 'any';
+      numInput.inputMode = 'decimal';
+      numInput.title = `Nhập số (${cfg.min}–${cfg.max}) rồi Enter`;
+      numInput.value = String(Math.round(cfg.initialValue * 100) / 100);
+
+      const incBtn = document.createElement('button');
+      incBtn.type = 'button';
+      incBtn.className = 'cvat3dpro-step-btn';
+      incBtn.textContent = '+';
+      incBtn.setAttribute('aria-label', `Tăng ${cfg.ariaLabel}`);
+      incBtn.title = `Tăng ${cfg.clickStep} (Shift+Click: ${cfg.shiftStep})`;
+
+      const clampRound = (raw) => {
+        const clamped = Math.max(cfg.min, Math.min(cfg.max, raw));
+        return Math.round(clamped * 100) / 100;
+      };
+
+      const commitValue = (nextVal, updateInputText) => {
+        const val = clampRound(nextVal);
+        slider.value = String(val);
+        if (updateInputText) numInput.value = String(val);
+        B.updateSettings({ ...(cfg.extraPatch || {}), [cfg.settingKey]: val }, { fromSlider: true });
+      };
+
+      slider.addEventListener('input', () => {
+        const raw = Number(slider.value);
+        if (Number.isFinite(raw)) commitValue(raw, true);
+      });
+
+      decBtn.addEventListener('click', (ev) => {
+        const delta = ev.shiftKey ? cfg.shiftStep : cfg.clickStep;
+        const cur = Number.isFinite(Number(numInput.value)) ? Number(numInput.value) : Number(slider.value);
+        commitValue((Number.isFinite(cur) ? cur : cfg.fallbackValue) - delta, true);
+      });
+
+      incBtn.addEventListener('click', (ev) => {
+        const delta = ev.shiftKey ? cfg.shiftStep : cfg.clickStep;
+        const cur = Number.isFinite(Number(numInput.value)) ? Number(numInput.value) : Number(slider.value);
+        commitValue((Number.isFinite(cur) ? cur : cfg.fallbackValue) + delta, true);
+      });
+
+      numInput.addEventListener('input', () => {
+        const rawStr = numInput.value.trim();
+        if (!rawStr) return;
+        const parsed = Number(rawStr);
+        if (Number.isFinite(parsed)) {
+          commitValue(parsed, false);
+        }
+      });
+
+      const finalizeTyped = () => {
+        const parsed = Number(numInput.value.trim());
+        if (Number.isFinite(parsed) && numInput.value.trim() !== '') {
+          commitValue(parsed, true);
+        } else {
+          const cur = Number(slider.value);
+          numInput.value = String(Number.isFinite(cur) ? clampRound(cur) : cfg.fallbackValue);
+        }
+      };
+
+      numInput.addEventListener('change', finalizeTyped);
+      numInput.addEventListener('blur', finalizeTyped);
+      numInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          finalizeTyped();
+          numInput.blur();
+        }
+      });
+
+      stepper.append(decBtn, numInput, incBtn);
+      row.append(lbl, slider, stepper);
+      return row;
+    }
+
     if (!hideProj2D && sidebarTab === 'proj2d') {
       // Tab 2: 2D Calibration & Projection Mode
+      const calibSrc = proj && typeof proj.getCalibSource === 'function' ? proj.getCalibSource() : (calSum.loaded ? 'exact' : 'none');
+
       const modeRow = document.createElement('div');
       modeRow.className = 'cvat3dpro-row';
       const modeLbl = document.createElement('span');
@@ -201,7 +313,7 @@
       const calibBtn = document.createElement('button');
       calibBtn.type = 'button';
       calibBtn.className = 'cvat3dpro-tag-btn';
-      calibBtn.title = 'Nạp 1 hoặc nhiều file calib.json để chiếu 3D→2D offline';
+      calibBtn.title = 'Nạp 1 hoặc nhiều file calib.json / cvat-image-meta để chiếu chính xác theo ống kính';
       calibBtn.textContent = '↑ calib.json';
       calibBtn.addEventListener('click', () => ensureHiddenFileInput().click());
       calLeft.appendChild(calibBtn);
@@ -223,16 +335,116 @@
       }
 
       const calibStatus = document.createElement('span');
-      calibStatus.className = calSum.loaded ? 'cvat3dpro-calib-ok' : 'cvat3dpro-calib-none';
-      calibStatus.textContent = calSum.loaded
-        ? (calSum.seqCount > 0 ? `${calSum.seqCount} seq` : 'Calib OK')
-        : 'Host / Chưa nạp';
+      if (calSum.loaded || calibSrc === 'exact') {
+        calibStatus.className = 'cvat3dpro-calib-pill is-exact';
+        calibStatus.textContent = calSum.seqCount > 0 ? `Calib chuẩn (${calSum.seqCount} seq)` : 'Calib chuẩn';
+      } else if (calibSrc === 'auto360' || s.auto360Fallback !== false) {
+        calibStatus.className = 'cvat3dpro-calib-pill is-auto';
+        calibStatus.textContent = 'Auto 360°';
+      } else {
+        calibStatus.className = 'cvat3dpro-calib-pill is-off';
+        calibStatus.textContent = 'Chưa bật';
+      }
       calRow.append(calLeft, calibStatus);
       root.appendChild(calRow);
 
+      const autoRow = document.createElement('div');
+      autoRow.className = 'cvat3dpro-row';
+      autoRow.appendChild(makeChk('Auto 360° (không cần file)', 'auto360Fallback', 'Tự ước lượng chiếu 3D→2D tức thì khi chưa có calib.json / Server'));
+      root.appendChild(autoRow);
+
+      if (s.auto360Fallback !== false && !calSum.loaded && calibSrc !== 'exact') {
+        const autoPanel = document.createElement('div');
+        autoPanel.className = 'cvat3dpro-auto360-panel';
+
+        const yawRow = document.createElement('div');
+        yawRow.className = 'cvat3dpro-row';
+        const yawLbl = document.createElement('span');
+        yawLbl.className = 'cvat3dpro-row-label';
+        yawLbl.textContent = 'Yaw°:';
+        const presets = document.createElement('div');
+        presets.className = 'cvat3dpro-yaw-presets';
+        const curAutoYaw = M.normalizeYawDeg(s.auto360YawOffsetDeg || 0);
+        [0, 90, -90, 180].forEach((deg) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `cvat3dpro-yaw-preset${Math.abs(curAutoYaw - deg) < 0.05 ? ' active' : ''}`;
+          btn.dataset.autoYawPreset = String(deg);
+          btn.textContent = `${deg > 0 ? `+${deg}` : deg}°`;
+          btn.title = `Bù hướng Yaw Auto 360°: ${deg}°`;
+          btn.addEventListener('click', () => {
+            B.updateSettings({ auto360YawOffsetDeg: deg }, { fromSlider: true });
+          });
+          presets.appendChild(btn);
+        });
+        const yawInput = document.createElement('input');
+        yawInput.type = 'number';
+        yawInput.className = 'cvat3dpro-step-input';
+        yawInput.dataset.role = 'auto360-yaw-input';
+        yawInput.setAttribute('aria-label', 'Bù góc Yaw Auto 360 độ');
+        yawInput.min = '-180';
+        yawInput.max = '180';
+        yawInput.step = 'any';
+        yawInput.value = String(curAutoYaw);
+        const commitYaw = () => {
+          const raw = Number(yawInput.value.trim());
+          if (Number.isFinite(raw)) {
+            const norm = M.normalizeYawDeg(raw);
+            yawInput.value = String(norm);
+            B.updateSettings({ auto360YawOffsetDeg: norm }, { fromSlider: true });
+          } else {
+            yawInput.value = String(M.normalizeYawDeg(B.getSettings().auto360YawOffsetDeg || 0));
+          }
+        };
+        yawInput.addEventListener('change', commitYaw);
+        yawInput.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            commitYaw();
+            yawInput.blur();
+          }
+        });
+        yawRow.append(yawLbl, presets, yawInput);
+
+        autoPanel.append(
+          yawRow,
+          makeSliderStepperRow({
+            label: 'FOV°:',
+            ariaLabel: 'Góc mở FOV Auto 360 độ',
+            settingKey: 'auto360FovDeg',
+            sliderRole: 'auto360-fov-slider',
+            inputRole: 'auto360-fov-input',
+            min: 45,
+            max: 145,
+            sliderStep: 1,
+            clickStep: 5,
+            shiftStep: 10,
+            initialValue: Number(s.auto360FovDeg || 90),
+            fallbackValue: 90,
+            title: 'Chỉnh FOV ống kính ước lượng (45°–145°)',
+          }),
+          makeSliderStepperRow({
+            label: 'Pitch°:',
+            ariaLabel: 'Góc ngẩng Pitch Auto 360 độ',
+            settingKey: 'auto360PitchDeg',
+            sliderRole: 'auto360-pitch-slider',
+            inputRole: 'auto360-pitch-input',
+            min: -25,
+            max: 25,
+            sliderStep: 0.5,
+            clickStep: 1,
+            shiftStep: 5,
+            initialValue: Number(s.auto360PitchDeg || 0),
+            fallbackValue: 0,
+            title: 'Chỉnh góc ngẩng / chúi camera (-25°..+25°)',
+          }),
+        );
+        root.appendChild(autoPanel);
+      }
+
       const hint = document.createElement('div');
       hint.className = 'cvat3dpro-hint-txt';
-      hint.textContent = 'Nạp file calib.json hoặc chạy tools/calib_server.py để bật chiếu khung 3D lên ảnh camera 2D.';
+      hint.textContent = 'Đồng bộ tức thì ngay khi vẽ hoặc kéo cuboid. Chưa có calib vẫn chiếu bằng Auto 360°; nạp calib.json hoặc chạy :5055 để khớp ống kính thật.';
       root.appendChild(hint);
     } else {
       // Tab 1 (Default): Clean Display & Visibility Controls using compact <select> dropdowns
@@ -326,117 +538,6 @@
 
       selGrid.append(ptShapeField, styleField);
       root.appendChild(selGrid);
-
-      // Sliders + quick stepper (- / +) + direct numeric input (update in place with fromSlider: true -> zero DOM wipe & zero flicker)
-      function makeSliderStepperRow(cfg) {
-        const row = document.createElement('div');
-        row.className = 'cvat3dpro-row';
-        const lbl = document.createElement('span');
-        lbl.className = 'cvat3dpro-row-label';
-        lbl.textContent = cfg.label;
-
-        const slider = document.createElement('input');
-        slider.type = 'range';
-        slider.className = 'cvat3dpro-slider';
-        slider.dataset.role = cfg.sliderRole;
-        slider.setAttribute('aria-label', cfg.ariaLabel);
-        slider.min = String(cfg.min);
-        slider.max = String(cfg.max);
-        slider.step = String(cfg.sliderStep);
-        if (cfg.title) slider.title = cfg.title;
-        slider.value = String(cfg.initialValue);
-
-        const stepper = document.createElement('div');
-        stepper.className = 'cvat3dpro-stepper';
-
-        const decBtn = document.createElement('button');
-        decBtn.type = 'button';
-        decBtn.className = 'cvat3dpro-step-btn';
-        decBtn.textContent = '−';
-        decBtn.setAttribute('aria-label', `Giảm ${cfg.ariaLabel}`);
-        decBtn.title = `Giảm ${cfg.clickStep} (Shift+Click: ${cfg.shiftStep})`;
-
-        const numInput = document.createElement('input');
-        numInput.type = 'number';
-        numInput.className = 'cvat3dpro-step-input';
-        numInput.dataset.role = cfg.inputRole;
-        numInput.setAttribute('aria-label', `Nhập trực tiếp ${cfg.ariaLabel}`);
-        numInput.min = String(cfg.min);
-        numInput.max = String(cfg.max);
-        numInput.step = 'any';
-        numInput.inputMode = 'decimal';
-        numInput.title = `Nhập số (${cfg.min}–${cfg.max}) rồi Enter`;
-        numInput.value = String(Math.round(cfg.initialValue * 100) / 100);
-
-        const incBtn = document.createElement('button');
-        incBtn.type = 'button';
-        incBtn.className = 'cvat3dpro-step-btn';
-        incBtn.textContent = '+';
-        incBtn.setAttribute('aria-label', `Tăng ${cfg.ariaLabel}`);
-        incBtn.title = `Tăng ${cfg.clickStep} (Shift+Click: ${cfg.shiftStep})`;
-
-        const clampRound = (raw) => {
-          const clamped = Math.max(cfg.min, Math.min(cfg.max, raw));
-          return Math.round(clamped * 100) / 100;
-        };
-
-        const commitValue = (nextVal, updateInputText) => {
-          const val = clampRound(nextVal);
-          slider.value = String(val);
-          if (updateInputText) numInput.value = String(val);
-          B.updateSettings({ ...(cfg.extraPatch || {}), [cfg.settingKey]: val }, { fromSlider: true });
-        };
-
-        slider.addEventListener('input', () => {
-          const raw = Number(slider.value);
-          if (Number.isFinite(raw)) commitValue(raw, true);
-        });
-
-        decBtn.addEventListener('click', (ev) => {
-          const delta = ev.shiftKey ? cfg.shiftStep : cfg.clickStep;
-          const cur = Number.isFinite(Number(numInput.value)) ? Number(numInput.value) : Number(slider.value);
-          commitValue((Number.isFinite(cur) ? cur : cfg.fallbackValue) - delta, true);
-        });
-
-        incBtn.addEventListener('click', (ev) => {
-          const delta = ev.shiftKey ? cfg.shiftStep : cfg.clickStep;
-          const cur = Number.isFinite(Number(numInput.value)) ? Number(numInput.value) : Number(slider.value);
-          commitValue((Number.isFinite(cur) ? cur : cfg.fallbackValue) + delta, true);
-        });
-
-        numInput.addEventListener('input', () => {
-          const rawStr = numInput.value.trim();
-          if (!rawStr) return;
-          const parsed = Number(rawStr);
-          if (Number.isFinite(parsed)) {
-            commitValue(parsed, false);
-          }
-        });
-
-        const finalizeTyped = () => {
-          const parsed = Number(numInput.value.trim());
-          if (Number.isFinite(parsed) && numInput.value.trim() !== '') {
-            commitValue(parsed, true);
-          } else {
-            const cur = Number(slider.value);
-            numInput.value = String(Number.isFinite(cur) ? clampRound(cur) : cfg.fallbackValue);
-          }
-        };
-
-        numInput.addEventListener('change', finalizeTyped);
-        numInput.addEventListener('blur', finalizeTyped);
-        numInput.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter') {
-            ev.preventDefault();
-            finalizeTyped();
-            numInput.blur();
-          }
-        });
-
-        stepper.append(decBtn, numInput, incBtn);
-        row.append(lbl, slider, stepper);
-        return row;
-      }
 
       root.appendChild(makeSliderStepperRow({
         label: 'Cỡ Pt:',
@@ -1052,6 +1153,23 @@
         const pv = Number(btn.dataset.yawPreset);
         btn.classList.toggle('active', Number.isFinite(pv) && Math.abs(pv - yawVal) < 0.05);
       });
+      const autoYawVal = M.normalizeYawDeg(nextSettings.auto360YawOffsetDeg || 0);
+      const autoYawInput = panel.querySelector('[data-role="auto360-yaw-input"]');
+      if (autoYawInput && document.activeElement !== autoYawInput) autoYawInput.value = String(autoYawVal);
+      panel.querySelectorAll('.cvat3dpro-yaw-preset[data-auto-yaw-preset]').forEach((btn) => {
+        const pv = Number(btn.dataset.autoYawPreset);
+        btn.classList.toggle('active', Number.isFinite(pv) && Math.abs(pv - autoYawVal) < 0.05);
+      });
+      const fovVal = Math.round(Number(nextSettings.auto360FovDeg || 90) * 10) / 10;
+      const fovSlider = panel.querySelector('[data-role="auto360-fov-slider"]');
+      const fovInput = panel.querySelector('[data-role="auto360-fov-input"]');
+      if (fovSlider && document.activeElement !== fovSlider) fovSlider.value = String(fovVal);
+      if (fovInput && document.activeElement !== fovInput) fovInput.value = String(fovVal);
+      const pitchVal = Math.round(Number(nextSettings.auto360PitchDeg || 0) * 10) / 10;
+      const pitchSlider = panel.querySelector('[data-role="auto360-pitch-slider"]');
+      const pitchInput = panel.querySelector('[data-role="auto360-pitch-input"]');
+      if (pitchSlider && document.activeElement !== pitchSlider) pitchSlider.value = String(pitchVal);
+      if (pitchInput && document.activeElement !== pitchInput) pitchInput.value = String(pitchVal);
     });
   }
 

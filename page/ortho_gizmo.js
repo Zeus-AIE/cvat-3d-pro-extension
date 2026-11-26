@@ -228,7 +228,13 @@
     dragState.snappedToGround = snapped;
     dragState.currentPoints = nextPts;
     B.previewCuboidPositionLive(activeStore, dragState.clientID, nextPts[0], nextPts[1], nextPts[2]);
-    if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    if (window.__CVAT3DPRO_PROJ2D__) {
+      if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') {
+        window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
+      } else {
+        window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+      }
+    }
   }
 
   async function onDragEnd(ev) {

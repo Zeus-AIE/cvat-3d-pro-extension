@@ -3,7 +3,7 @@
   <h1>CVAT 3D Pro</h1>
   <p><strong>Extension gán nhãn 3D Point Cloud Cuboid hiệu suất cao cho CVAT (Online &amp; Local)</strong></p>
   <p>
-    <code>Manifest V3</code> · <code>Chrome / Edge / Brave</code> · <code>60 FPS Anti-Flicker WebGL</code> · <code>3D → 2D Projection</code>
+    <code>Manifest V3</code> · <code>Chrome / Edge / Brave</code> · <code>Zero-Flicker GPU Shader</code> · <code>Instant 3D → 2D Projection</code>
   </p>
 </div>
 
@@ -23,7 +23,7 @@
 
 ## 1. Tính năng nổi bật
 
-- **Hiển thị Point Cloud & Cuboid 60 FPS không chớp nháy**:
+- **Hiển thị Point Cloud & Cuboid mượt theo VSync không chớp nháy**:
   - Patch GPU shader trực tiếp qua vertex attributes riêng (`aC3pColor`, `aPointBoost`) và uniforms, tuyệt đối không ghi đè state render gốc của host.
   - Hỗ trợ **3 chế độ màu Cloud** (`Màu gốc`, `Trắng #FFF`, `Theo chiều cao Z`), **6 hình dạng điểm** (`Vuông`, `Tròn`, `Tròn mờ`, `Thoi`, `Vòng rỗng`, `Dấu cộng`), chỉnh **Cỡ Pt** (`0.5–8×`) và **Sáng** (`0.4–2.2×`) có nâng sáng phân tầng điểm trong box.
   - **5 kiểu hiển thị Cuboid**: `Khối (Chống chớp)`, `Khung dây`, `8 Góc (L)`, `Khung đáy`, `Neon phát sáng`.
@@ -34,14 +34,14 @@
   - Cắt mặt phẳng (Sutherland-Hodgman) ở cả 3 khung nhìn `Perspective`, `Side`, `Front` để tô cảnh báo riêng phần cuboid bị chìm dưới mặt đường (`3–12 cm` cam, `> 12 cm` đỏ, viền mực nước và nhãn `⬇ -XXcm`).
 - **Khóa trục X / Y / Z trên Top / Side / Front (`Khóa trục X/Y/Z`)**:
   - Nút kéo gọn đặt **bên ngoài cạnh hộp**, giữ trống hoàn toàn vùng điểm bên trong để canh sát cạnh.
-  - Di chuyển đồng bộ khung cuboid cùng 4 chấm đỏ resize và chấm xanh xoay ở 60 FPS; giữ `Shift` để kéo siêu mịn `5×`, tự hít mặt đất trên trục `Z` (`Alt` để bỏ qua tạm thời, double-click `Z` để chạm đất ngay), `Esc` để hủy kéo.
+  - Di chuyển đồng bộ khung cuboid cùng 4 chấm đỏ resize và chấm xanh xoay tức thì theo từng khung hình; giữ `Shift` để kéo siêu mịn `5×`, tự hít mặt đất trên trục `Z` (`Alt` để bỏ qua tạm thời, double-click `Z` để chạm đất ngay), `Esc` để hủy kéo.
 - **Hướng tạo hộp mới theo Guideline (`Hướng:`) & Xoay nhanh**:
   - Tự xoay khung xem trước (`DRAW`) lẫn cuboid mới tạo theo góc đặt sẵn (`0°`, `+90°`, `-90°`, `180°`, hoặc nhập bất kỳ `-180°..+180°` / lấy góc từ hộp mẫu). Không tác động tới frame cũ hay thao tác Undo/Redo.
 - **Bộ công cụ gán nhãn thông minh (hỗ trợ `Ctrl+Z`)**:
-  - `⊹ Fit [T]`, `⌖ Yaw [Y]` (Zhang Closeness bất biến, không bị trôi hướng về phía ego khi bấm lặp lại), `↓ Đất [B / Shift+B]`, `◫ Prior [W]`, `⇄ Track [S]`, `✓ QA [Q]`, `✕ >50m`.
-- **Chiếu 3D → 2D chính xác cho CVAT Local**:
-  - Chiếu wireframe 12 cạnh, tô mặt đầu `+X`, vạch chỉ hướng đỏ, hộp 2D & nhãn khoảng cách đồng bộ live 60 FPS trên cả khung Camera 2D chính lẫn cửa sổ Gallery chọn camera; hỗ trợ click vào hộp 2D để chọn cuboid 3D tương ứng.
-  - Tự động ẩn tab `2D` trên CVAT Online khi host đã tích hợp chiếu sẵn.
+  - `⊹ Fit [T]` (lọc voxel 3D liên thông theo không gian, giữ nguyên đầu/đuôi xe buýt/xe tải dài có điểm thưa và đo chiều cao sát mặt đường → nóc), `⌖ Yaw [Y]` (Zhang Closeness bất biến, không bị trôi hướng về phía ego khi bấm lặp lại), `↓ Đất [B / Shift+B]`, `◫ Prior [W]`, `⇄ Track [S]`, `✓ QA [Q]`, `✕ >50m`.
+- **Chiếu 3D → 2D tức thì không cần nạp file cho CVAT Local**:
+  - Mặc định bật **Auto 360°** tự ước lượng chiếu ngay khi mở job chưa có `calib.json`, đồng bộ tức thì (vẽ lại đồng bộ ngay khi tạo/sửa box và bám nhịp VSync màn hình khi kéo tay cầm — không bị giới hạn tốc độ khung hình) trên cả Camera 2D chính lẫn Gallery; hỗ trợ tinh chỉnh live `Yaw°`, `FOV°`, `Pitch°`.
+  - Tự động nâng cấp sang chiếu chính xác khi có file `calib.json` / `cvat-image-meta` (`3×4` extrinsic) hoặc chạy Local Calib Server (`tools/calib_server.py`); tự động ẩn tab `2D` trên CVAT Online.
 
 ---
 
@@ -70,17 +70,24 @@
 
 ---
 
-## 3. Cấu hình chiếu 3D → 2D cho CVAT Local
+## 3. Cấu hình chiếu 3D → 2D tức thì trên CVAT Local
 
-Trên **CVAT Local** (hoặc các bản CVAT chưa tích hợp chiếu 2D sẵn), bạn có 2 cách cung cấp thông số hiệu chuẩn camera (`calib.json`):
+Extension đồng bộ **tức thì không cần nạp file** (mọi thay đổi tạo/sửa cuboid trên giao diện 3D được chiếu ngay lên các ảnh Camera 360° ở tab/góc nhìn 2D trong cùng khung hình VSync mà không bị giới hạn tốc độ khung hình):
 
-### Cách A — Nạp trực tiếp file `calib.json` trên trình duyệt (Offline, không cần chạy server)
+### Mặc định — Auto 360° (Không cần chuẩn bị file)
+- Ngay khi mở task CVAT Local có ảnh camera 360°/đa hướng nhưng chưa có `calib.json`, extension tự bật **Auto 360°** (hiển thị nhãn `360·3D+2D` trên góc ảnh) và chiếu trực tiếp khung 3D lên ảnh camera 2D.
+- Mở tab **2D** ở bảng **3D Pro** bên phải để tinh chỉnh trực tiếp **`Yaw°`** (`0° / +90° / -90° / 180°` hoặc nhập tay), **`FOV°`** (`45–145°`), và **`Pitch°`** (`-25°..+25°`) khớp với góc lắp camera thực tế của xe.
+
+### Nâng cấp lên Calib chuẩn theo ống kính (tùy chọn)
+Bạn có thể nạp thêm calib thật bất kỳ lúc nào (extension tự nâng cấp từ `Auto 360°` sang `Calib chuẩn`):
+
+#### Cách A — Nạp trực tiếp file `calib.json` trên trình duyệt (Offline, không cần chạy server)
 1. Mở tab **2D** ngay trong bảng **3D Pro** ở thanh bên phải.
-2. Bấm nút **`↑ calib.json`** và chọn một hoặc nhiều file `.json` hiệu chuẩn (ví dụ từng `calib.json` đặt tên theo sequence `sequence_01_calib.json` hoặc chọn cùng lúc nhiều file trong thư mục).
+2. Bấm nút **`↑ calib.json`** và chọn một hoặc nhiều file `.json` hiệu chuẩn (hỗ trợ cả chuẩn `cameras`, `calib`/`cam_to_velo`, và chuẩn **`cvat-image-meta`** ma trận `3×4`).
 3. Extension tự lưu cấu hình vào `chrome.storage.local` để dùng cho những lần mở lại.
 4. Trên góc phải mỗi khung ảnh Camera 2D sẽ xuất hiện cụm điều khiển **`◎`** (bật/tắt nhanh) và **`3D+2D`** (chuyển đổi giữa `3D+2D` → `3D` → `2D` → `OFF`).
 
-### Cách B — Chạy Local Calib Server đi kèm (tự động nạp theo từng Sequence/Frame)
+#### Cách B — Chạy Local Calib Server đi kèm (tự động nâng cấp & nạp theo từng Sequence/Frame)
 Phù hợp khi dự án có nhiều sequence (`sequence_01/`, `sequence_02/`, ...), mỗi thư mục chứa một file `calib.json`:
 
 1. Chuẩn bị Python 3 (không cần cài thêm thư viện ngoài):

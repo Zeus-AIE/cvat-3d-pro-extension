@@ -40,6 +40,10 @@
     showDimensionsOnBox: false,
     highlightOutOfRangeM: 50,
     compactSidebar: true,
+    auto360Fallback: true,
+    auto360FovDeg: 90,
+    auto360YawOffsetDeg: 0,
+    auto360PitchDeg: 0,
   };
 
   const BOX_EDGES = [
@@ -114,6 +118,9 @@
     const groundPlaneColor = /^#[0-9a-f]{6}$/.test(rawGroundColor) ? rawGroundColor : d.groundPlaneColor;
     const groundGridDens = Number(raw.groundGridDensity);
     const outRange = Number(raw.highlightOutOfRangeM);
+    const auto360Fov = Number(raw.auto360FovDeg);
+    const auto360Yaw = Number(raw.auto360YawOffsetDeg);
+    const auto360Pitch = Number(raw.auto360PitchDeg);
     let pointColorMode = d.pointColorMode;
     if (raw.pointColorMode === 'original' || raw.pointColorMode === 'white' || raw.pointColorMode === 'height') {
       pointColorMode = raw.pointColorMode;
@@ -149,6 +156,10 @@
       showDimensionsOnBox: typeof raw.showDimensionsOnBox === 'boolean' ? raw.showDimensionsOnBox : d.showDimensionsOnBox,
       highlightOutOfRangeM: Number.isFinite(outRange) && outRange >= 0 ? Math.min(500, outRange) : d.highlightOutOfRangeM,
       compactSidebar: typeof raw.compactSidebar === 'boolean' ? raw.compactSidebar : d.compactSidebar,
+      auto360Fallback: typeof raw.auto360Fallback === 'boolean' ? raw.auto360Fallback : d.auto360Fallback,
+      auto360FovDeg: Number.isFinite(auto360Fov) ? Math.max(45, Math.min(145, Math.round(auto360Fov * 10) / 10)) : d.auto360FovDeg,
+      auto360YawOffsetDeg: Number.isFinite(auto360Yaw) ? normalizeYawDeg(auto360Yaw) : d.auto360YawOffsetDeg,
+      auto360PitchDeg: Number.isFinite(auto360Pitch) ? Math.max(-25, Math.min(25, Math.round(auto360Pitch * 10) / 10)) : d.auto360PitchDeg,
     };
   }
 
@@ -1538,13 +1549,24 @@
 
   function toMatrix4x4(rawT) {
     if (!Array.isArray(rawT)) return null;
-    if (rawT.length >= 3 && Array.isArray(rawT[0])) return rawT;
+    if (rawT.length >= 4 && Array.isArray(rawT[0])) return rawT;
+    if (rawT.length === 3 && Array.isArray(rawT[0]) && rawT[0].length >= 4) {
+      return [rawT[0].slice(0, 4), rawT[1].slice(0, 4), rawT[2].slice(0, 4), [0, 0, 0, 1]];
+    }
     if (rawT.length === 16 && typeof rawT[0] === 'number') {
       return [
         [rawT[0], rawT[1], rawT[2], rawT[3]],
         [rawT[4], rawT[5], rawT[6], rawT[7]],
         [rawT[8], rawT[9], rawT[10], rawT[11]],
         [rawT[12], rawT[13], rawT[14], rawT[15]],
+      ];
+    }
+    if (rawT.length === 12 && typeof rawT[0] === 'number') {
+      return [
+        [rawT[0], rawT[1], rawT[2], rawT[3]],
+        [rawT[4], rawT[5], rawT[6], rawT[7]],
+        [rawT[8], rawT[9], rawT[10], rawT[11]],
+        [0, 0, 0, 1],
       ];
     }
     return null;
@@ -1555,6 +1577,27 @@
     const defaultSize = (obj.meta_info && Array.isArray(obj.meta_info.image_size) && obj.meta_info.image_size)
       || (Array.isArray(obj.image_size) && obj.image_size)
       || [1920, 1020];
+
+    if (obj.format === 'cvat-image-meta' || (obj.camera && obj.camera.intrinsic_matrix && (obj.extrinsic_matrix || obj.camera.extrinsic_matrix))) {
+      const camObj = obj.camera && typeof obj.camera === 'object' ? obj.camera : {};
+      const K = toMatrix3x3(camObj.intrinsic_matrix || obj.intrinsic_matrix || obj.K);
+      const rawT = toMatrix4x4(obj.extrinsic_matrix || camObj.extrinsic_matrix || obj.T);
+      const rawCamToVelo = !rawT ? toMatrix4x4(obj.cam_to_velo || camObj.cam_to_velo) : null;
+      const T = rawT || (rawCamToVelo ? invertRigid4x4(rawCamToVelo) : null);
+      if (K && T) {
+        const szRaw = (Array.isArray(camObj.image_size) && camObj.image_size.length >= 2 && camObj.image_size)
+          || (Array.isArray(obj.image_size) && obj.image_size.length >= 2 && obj.image_size)
+          || defaultSize;
+        const size = [Math.max(1, Number(szRaw[0]) || 1920), Math.max(1, Number(szRaw[1]) || 1020)];
+        const rawDist = Array.isArray(camObj.distortion_coefficients) ? camObj.distortion_coefficients : (Array.isArray(obj.D) ? obj.D : []);
+        const dist = [...rawDist, 0, 0, 0, 0, 0].slice(0, 5).map((v) => Number(v) || 0);
+        const distR2 = dist.some((v) => Math.abs(v) > 1e-12) ? computeMaxRadius2(dist) : null;
+        const r2max = distR2 !== null ? distR2 : computeDefaultR2Max(K, size);
+        const key = String(obj.camera_name || obj.name || camObj.name || 'cam01').toLowerCase();
+        return { [key]: { T, K, D: dist, size, r2max } };
+      }
+    }
+
     const source = (obj.cameras && typeof obj.cameras === 'object')
       ? obj.cameras
       : ((obj.calib && typeof obj.calib === 'object') ? obj.calib : obj);
@@ -1562,17 +1605,22 @@
     const out = {};
     for (const [camName, cal] of Object.entries(source)) {
       if (!cal || typeof cal !== 'object') continue;
-      const K = toMatrix3x3(cal.K || cal.cam_intrinsic);
-      const rawT = toMatrix4x4(cal.T);
+      const K = toMatrix3x3(cal.K || cal.cam_intrinsic || cal.intrinsic_matrix || (cal.camera && cal.camera.intrinsic_matrix));
+      const rawT = toMatrix4x4(cal.T || cal.extrinsic_matrix || (cal.camera && cal.camera.extrinsic_matrix));
       const rawCamToVelo = !rawT ? toMatrix4x4(cal.cam_to_velo) : null;
       const T = rawT || (rawCamToVelo ? invertRigid4x4(rawCamToVelo) : null);
       if (!K || !T) continue;
 
       const szRaw = (Array.isArray(cal.size) && cal.size.length >= 2 && cal.size)
         || (Array.isArray(cal.image_size) && cal.image_size.length >= 2 && cal.image_size)
+        || (cal.camera && Array.isArray(cal.camera.image_size) && cal.camera.image_size.length >= 2 && cal.camera.image_size)
         || defaultSize;
       const size = [Math.max(1, Number(szRaw[0]) || 1920), Math.max(1, Number(szRaw[1]) || 1020)];
-      const rawDist = Array.isArray(cal.D) ? cal.D : (Array.isArray(cal.distortion) ? cal.distortion : []);
+      const rawDist = Array.isArray(cal.D)
+        ? cal.D
+        : (Array.isArray(cal.distortion)
+          ? cal.distortion
+          : (cal.camera && Array.isArray(cal.camera.distortion_coefficients) ? cal.camera.distortion_coefficients : []));
       const dist = [...rawDist, 0, 0, 0, 0, 0].slice(0, 5).map((v) => Number(v) || 0);
 
       let r2max;
@@ -1653,6 +1701,61 @@
     if (m) return m[1].toLowerCase();
     const named = low.match(/\b(cam_[a-z0-9_]+|camera_?\d+|image_?\d+)\b/);
     return named ? named[1] : null;
+  }
+
+  function inferAuto360AzimuthDeg(camKey, cardIndex = 0, totalCards = 1, allCamKeys = null) {
+    const key = String(camKey || '').toLowerCase();
+    if (/front[_ -]?left|(^|[_ -])fl($|[_ -])/.test(key)) return 55;
+    if (/front[_ -]?right|(^|[_ -])fr($|[_ -])/.test(key)) return -55;
+    if (/(back|rear)[_ -]?left|(^|[_ -])(bl|rl)($|[_ -])/.test(key)) return 125;
+    if (/(back|rear)[_ -]?right|(^|[_ -])(br|rr)($|[_ -])/.test(key)) return -125;
+    if (/front|(^|[_ -])cam[_ -]?f($|[_ -])/.test(key)) return 0;
+    if (/back|rear|(^|[_ -])cam[_ -]?b($|[_ -])/.test(key)) return 180;
+    if (/left|(^|[_ -])cam[_ -]?l($|[_ -])/.test(key)) return 90;
+    if (/right|(^|[_ -])cam[_ -]?r($|[_ -])/.test(key)) return -90;
+
+    let n = Math.max(1, Number(totalCards) || 1);
+    let idx = Math.max(0, Number(cardIndex) || 0);
+    if (Array.isArray(allCamKeys) && allCamKeys.length > 0 && key) {
+      const sorted = Array.from(new Set(allCamKeys.map((k) => String(k || '').toLowerCase()).filter(Boolean)))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      const found = sorted.indexOf(key);
+      if (found >= 0) {
+        idx = found;
+        n = sorted.length;
+      }
+    }
+    return normalizeYawDeg(-idx * (360 / n));
+  }
+
+  function buildAuto360CameraCalib(width, height, azimuthDeg = 0, fovDeg = 90, pitchDeg = 0) {
+    const w = Math.max(1, Number(width) || 1920);
+    const h = Math.max(1, Number(height) || 1020);
+    const fov = Math.max(35, Math.min(150, Number(fovDeg) || 90));
+    const az = ((Number(azimuthDeg) || 0) * Math.PI) / 180;
+    const pitch = (Math.max(-45, Math.min(45, Number(pitchDeg) || 0)) * Math.PI) / 180;
+    const ca = Math.cos(az);
+    const sa = Math.sin(az);
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
+    const rx = [sa, -ca, 0];
+    const dy = [sp * ca, sp * sa, -cp];
+    const fz = [cp * ca, cp * sa, sp];
+    const T = [
+      [rx[0], rx[1], rx[2], 0],
+      [dy[0], dy[1], dy[2], 0],
+      [fz[0], fz[1], fz[2], 0],
+      [0, 0, 0, 1],
+    ];
+    const fx = (w * 0.5) / Math.tan((fov * Math.PI) / 360);
+    const K = [
+      [fx, 0, w * 0.5],
+      [0, fx, h * 0.5],
+      [0, 0, 1],
+    ];
+    const D = [0, 0, 0, 0, 0];
+    const size = [w, h];
+    return { K, T, D, size, r2max: computeDefaultR2Max(K, size), isAuto360: true };
   }
 
   function worldToCamPoint(pt, T) {
@@ -2478,6 +2581,76 @@
     return out;
   }
 
+  function computeSpatialAxisExtent(voxels, minKey, maxKey, totalPts, binSize = 0.25, maxGapBins = 4) {
+    const bins = new Map();
+    let peakBin = 0;
+    let peakVox = -1;
+    let peakPts = -1;
+    for (const v of voxels) {
+      const center = (v[minKey] + v[maxKey]) * 0.5;
+      const b = Math.floor(center / binSize);
+      let entry = bins.get(b);
+      if (!entry) {
+        entry = { binVox: 0, binPts: 0, bMin: Infinity, bMax: -Infinity, bMaxWorldZ: -Infinity };
+        bins.set(b, entry);
+      }
+      entry.binVox += 1;
+      entry.binPts += v.count;
+      if (v[minKey] < entry.bMin) entry.bMin = v[minKey];
+      if (v[maxKey] > entry.bMax) entry.bMax = v[maxKey];
+      if (v.maxWorldZ > entry.bMaxWorldZ) entry.bMaxWorldZ = v.maxWorldZ;
+      if (
+        entry.binVox > peakVox ||
+        (entry.binVox === peakVox && (entry.binPts > peakPts || (entry.binPts === peakPts && Math.abs(b) < Math.abs(peakBin))))
+      ) {
+        peakBin = b;
+        peakVox = entry.binVox;
+        peakPts = entry.binPts;
+      }
+    }
+
+    const peakEntry = bins.get(peakBin);
+    let outMin = peakEntry.bMin;
+    let outMax = peakEntry.bMax;
+    let outMaxWorldZ = peakEntry.bMaxWorldZ;
+    let minBin = peakBin;
+    let maxBin = peakBin;
+    for (const b of bins.keys()) {
+      if (b < minBin) minBin = b;
+      if (b > maxBin) maxBin = b;
+    }
+
+    const maxGap = Math.max(4, Number(maxGapBins) || 4);
+    for (const dir of [-1, 1]) {
+      let lastAcceptedBin = peakBin;
+      let prevEdge = dir > 0 ? peakEntry.bMax : peakEntry.bMin;
+      const limit = dir > 0 ? maxBin : minBin;
+      for (let b = peakBin + dir; dir > 0 ? b <= limit : b >= limit; b += dir) {
+        const gap = Math.abs(b - lastAcceptedBin);
+        if (gap > maxGap) break;
+        const entry = bins.get(b);
+        if (!entry) continue;
+        if (totalPts >= 30 && gap >= 3 && entry.binVox < 2 && entry.binPts < 2) {
+          continue;
+        }
+        if (totalPts >= 40 && entry.binPts === 1 && entry.binVox === 1) {
+          const hasBeyond = bins.has(b + dir);
+          const stickOut = dir > 0 ? (entry.bMax - prevEdge) : (prevEdge - entry.bMin);
+          if (!hasBeyond && stickOut > 0.30) {
+            continue;
+          }
+        }
+        lastAcceptedBin = b;
+        prevEdge = dir > 0 ? Math.max(prevEdge, entry.bMax) : Math.min(prevEdge, entry.bMin);
+        if (entry.bMin < outMin) outMin = entry.bMin;
+        if (entry.bMax > outMax) outMax = entry.bMax;
+        if (entry.bMaxWorldZ > outMaxWorldZ) outMaxWorldZ = entry.bMaxWorldZ;
+      }
+    }
+
+    return { min: outMin, max: outMax, maxWorldZ: outMaxWorldZ };
+  }
+
   function computeTightFitBox(positions, cuboidPoints, options = {}) {
     if (!cuboidPoints || cuboidPoints.length < 9) {
       return { ok: false, inlierCount: 0, points: cuboidPoints };
@@ -2486,33 +2659,97 @@
     const zOff = Number(options.groundZOffset) || 0;
     const fallbackGz = Number.isFinite(options.fallbackGroundZ) ? options.fallbackGroundZ : estimateGroundZ(positions);
     const surf = positions ? getCachedGroundSurface(positions) : null;
-    const localGz = (surf && surf.ok)
+    const hasSurf = Boolean(surf && surf.ok);
+    const centerGz = hasSurf
       ? sampleGroundSurfaceZ(surf, cx, cy, fallbackGz)
       : (positions ? estimateLocalGroundZForCuboid(positions, cuboidPoints, fallbackGz) : fallbackGz);
-    const minObjZ = localGz + zOff + 0.14;
-    const pts = collectBoxLocalPoints(positions, cuboidPoints, 0.45, 0.35, minObjZ);
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const r00 = R[0][0]; const r01 = R[1][0]; const r02 = R[2][0];
+    const r10 = R[0][1]; const r11 = R[1][1]; const r12 = R[2][1];
+    const r20 = R[0][2]; const r21 = R[1][2]; const r22 = R[2][2];
+    const excludeEgo = Math.hypot(cx, cy) > 2.2;
+    const egoR2 = 1.65 * 1.65;
+
+    const collectFitPoints = (padXY, padZ) => {
+      const out = [];
+      if (!positions || positions.length < 3) return out;
+      const hl = Math.abs(oldL) * 0.5 + padXY;
+      const hw = Math.abs(oldW) * 0.5 + padXY;
+      const hh = Math.abs(oldH) * 0.5 + padZ;
+      const maxR2 = (hl + hh) * (hl + hh) + hw * hw + 1.0;
+      const n = Math.floor(positions.length / 3);
+      for (let i = 0; i < n; i++) {
+        const i3 = i * 3;
+        const px = positions[i3];
+        const py = positions[i3 + 1];
+        const pz = positions[i3 + 2];
+        if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
+        if (excludeEgo && px * px + py * py < egoR2) continue;
+        const dx = px - cx;
+        const dy = py - cy;
+        const dz = pz - cz;
+        if (dx * dx + dy * dy + dz * dz > maxR2) continue;
+        const lx = r00 * dx + r01 * dy + r02 * dz;
+        const ly = r10 * dx + r11 * dy + r12 * dz;
+        const lz = r20 * dx + r21 * dy + r22 * dz;
+        if (Math.abs(lx) > hl || Math.abs(ly) > hw || Math.abs(lz) > hh) continue;
+        const ptGz = hasSurf ? sampleGroundSurfaceZ(surf, px, py, centerGz) : centerGz;
+        if (pz < ptGz + zOff + 0.14) continue;
+        out.push([lx, ly, lz, pz]);
+      }
+      return out;
+    };
+
+    let usedTightPad = true;
+    let pts = collectFitPoints(0.08, 0.12);
+    if (pts.length < 8) {
+      usedTightPad = false;
+      pts = collectFitPoints(0.45, 0.35);
+    }
     if (pts.length < 8) {
       return { ok: false, inlierCount: pts.length, points: cuboidPoints };
     }
 
-    const xs = pts.map((p) => p[0]).sort((a, b) => a - b);
-    const ys = pts.map((p) => p[1]).sort((a, b) => a - b);
-    const zs = pts.map((p) => p[2]).sort((a, b) => a - b);
+    const voxSize = 0.15;
+    const voxelMap = new Map();
+    for (let i = 0; i < pts.length; i++) {
+      const [lx, ly, lz, pz] = pts[i];
+      const vx = Math.floor(lx / voxSize);
+      const vy = Math.floor(ly / voxSize);
+      const vz = Math.floor(lz / voxSize);
+      const key = `${vx}:${vy}:${vz}`;
+      let cell = voxelMap.get(key);
+      if (!cell) {
+        cell = { minX: lx, maxX: lx, minY: ly, maxY: ly, minZ: lz, maxZ: lz, maxWorldZ: pz, count: 1 };
+        voxelMap.set(key, cell);
+      } else {
+        if (lx < cell.minX) cell.minX = lx;
+        if (lx > cell.maxX) cell.maxX = lx;
+        if (ly < cell.minY) cell.minY = ly;
+        if (ly > cell.maxY) cell.maxY = ly;
+        if (lz < cell.minZ) cell.minZ = lz;
+        if (lz > cell.maxZ) cell.maxZ = lz;
+        if (pz > cell.maxWorldZ) cell.maxWorldZ = pz;
+        cell.count += 1;
+      }
+    }
+    const voxels = Array.from(voxelMap.values());
+    const gapBins = usedTightPad ? 7 : 4;
+    const xExt = computeSpatialAxisExtent(voxels, 'minX', 'maxX', pts.length, 0.25, gapBins);
+    const yExt = computeSpatialAxisExtent(voxels, 'minY', 'maxY', pts.length, 0.25, gapBins);
+    const zExt = computeSpatialAxisExtent(voxels, 'minZ', 'maxZ', pts.length, 0.25, gapBins);
 
-    const qLow = pts.length >= 25 ? 0.02 : 0.0;
-    const qHigh = pts.length >= 25 ? 0.98 : 1.0;
-    let xMin = quantileSorted(xs, qLow) - 0.04;
-    let xMax = quantileSorted(xs, qHigh) + 0.04;
-    let yMin = quantileSorted(ys, qLow) - 0.04;
-    let yMax = quantileSorted(ys, qHigh) + 0.04;
-    const zMin = quantileSorted(zs, qLow) - 0.03;
-    const zMax = quantileSorted(zs, qHigh) + 0.04;
+    const xMin = xExt.min - 0.04;
+    const xMax = xExt.max + 0.04;
+    const yMin = yExt.min - 0.04;
+    const yMax = yExt.max + 0.04;
+    const zMin = zExt.min - 0.03;
+    const zMax = zExt.max + 0.04;
 
     const spanX = Math.max(0.25, xMax - xMin);
     const spanY = Math.max(0.25, yMax - yMin);
     let spanZ = Math.max(0.35, zMax - zMin);
 
-    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
     // Project vector from ego (0,0,0) -> box center onto local X and Y axes to identify the facing side
     const egoDirLocalX = cx * R[0][0] + cy * R[1][0];
     const egoDirLocalY = cx * R[0][1] + cy * R[1][1];
@@ -2548,24 +2785,38 @@
 
     const bounds = classKey ? CLASS_SIZE_BOUNDS[classKey] : null;
     if (bounds) {
-      newL = Math.max(bounds.minL, Math.min(bounds.maxL, newL));
-      newW = Math.max(bounds.minW, Math.min(bounds.maxW, newW));
-      spanZ = Math.max(bounds.minH, Math.min(bounds.maxH, spanZ));
+      const capL = usedTightPad ? Math.max(bounds.maxL, newL) : bounds.maxL;
+      const capW = usedTightPad ? Math.max(bounds.maxW, newW) : bounds.maxW;
+      newL = Math.max(bounds.minL, Math.min(capL, newL));
+      newW = Math.max(bounds.minW, Math.min(capW, newW));
     }
 
     const midZ = (zMin + zMax) * 0.5;
     const next = [...cuboidPoints];
     next[0] = cx + R[0][0] * midX + R[0][1] * midY + R[0][2] * midZ;
     next[1] = cy + R[1][0] * midX + R[1][1] * midY + R[1][2] * midZ;
-    next[2] = cz + R[2][0] * midX + R[2][1] * midY + R[2][2] * midZ;
     next[6] = Math.max(0.25, newL);
     next[7] = Math.max(0.25, newW);
-    next[8] = Math.max(0.35, spanZ);
 
     if (options.autoGround !== false) {
-      const snapped = computeGroundSnappedPointsOnSurface(next, surf, fallbackGz, zOff, { avoidSink: true }).points;
+      const gInfo = computeCuboidSurfaceGroundZ(next, surf, fallbackGz, zOff, { avoidSink: true });
+      const topWorldZ = zExt.maxWorldZ + 0.04;
+      let groundedH = Math.max(0.35, topWorldZ - gInfo.targetGroundZ);
+      if (bounds) {
+        const capH = usedTightPad ? Math.max(bounds.maxH, groundedH) : bounds.maxH;
+        groundedH = Math.max(bounds.minH, Math.min(capH, groundedH));
+      }
+      next[8] = groundedH;
+      const snapped = computeGroundSnappedPoints(next, gInfo.targetGroundZ);
       return { ok: true, inlierCount: pts.length, points: snapped };
     }
+
+    if (bounds) {
+      const capH = usedTightPad ? Math.max(bounds.maxH, spanZ) : bounds.maxH;
+      spanZ = Math.max(bounds.minH, Math.min(capH, spanZ));
+    }
+    next[2] = cz + R[2][0] * midX + R[2][1] * midY + R[2][2] * midZ;
+    next[8] = Math.max(0.35, spanZ);
     return { ok: true, inlierCount: pts.length, points: next };
   }
 
@@ -3048,6 +3299,8 @@
     normalizeCamerasDict,
     parseRawCalibJson,
     extractCameraKey,
+    inferAuto360AzimuthDeg,
+    buildAuto360CameraCalib,
     worldToCamPoint,
     projectCamPoint,
     projectEdgePolylines,

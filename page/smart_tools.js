@@ -97,7 +97,10 @@
     }
 
     await B.updateCuboidPoints(activeStore, st, res.points);
-    if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    if (window.__CVAT3DPRO_PROJ2D__) {
+      if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
+      else window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    }
     const [, , , , , , l, w, h] = res.points;
     setToast(`⊹ Fit (${res.inlierCount} pts): ${l.toFixed(2)}×${w.toFixed(2)}×${h.toFixed(2)}m`, 'ok');
     return true;
@@ -127,7 +130,10 @@
     const nextPoints = [...basePts];
     nextPoints[5] = res.yawRad;
     await B.updateCuboidPoints(activeStore, st, nextPoints);
-    if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    if (window.__CVAT3DPRO_PROJ2D__) {
+      if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
+      else window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    }
     const degDelta = (res.deltaRad * 180) / Math.PI;
     setToast(`⌖ Yaw aligned: ${degDelta >= 0 ? '+' : ''}${degDelta.toFixed(1)}° (${res.pointCount} pts)`, 'ok');
     return true;
