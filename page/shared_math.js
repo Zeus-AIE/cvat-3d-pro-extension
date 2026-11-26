@@ -290,11 +290,13 @@
     const rows = Math.max(4, Math.min(131, Math.round((maxY - minY) / cellSize) + 1));
     const numCells = cols * rows;
 
-    // Pass 1: Find outlier-proof lowest point Z per cell (exclude ego roof r < 2.6m)
+    // Pass 1: Find outlier-proof lowest point Z and max Z per cell (exclude ego roof r < 2.6m)
     const K = 6;
     const cellMins = new Float32Array(numCells * K);
     cellMins.fill(Infinity);
     const cellCounts = new Uint8Array(numCells);
+    const cellMax = new Float32Array(numCells);
+    cellMax.fill(-Infinity);
 
     for (let i = 0; i < count; i++) {
       const i3 = i * 3;
@@ -308,6 +310,7 @@
       const gy = Math.floor((y - minY) / cellSize);
       if (gx < 0 || gx >= cols || gy < 0 || gy >= rows) continue;
       const idx = gy * cols + gx;
+      if (z > cellMax[idx]) cellMax[idx] = z;
       const base = idx * K;
       const curCnt = cellCounts[idx];
       if (curCnt < K) {
@@ -330,17 +333,94 @@
 
     const cellLow = new Float32Array(numCells);
     cellLow.fill(Infinity);
-    for (let idx = 0; idx < numCells; idx++) {
-      const cnt = cellCounts[idx];
-      if (cnt === 0) continue;
-      const base = idx * K;
-      const startSlot = (cnt >= 3 && (cellMins[base + 1] - cellMins[base]) > 0.12) ? 1 : 0;
-      cellLow[idx] = cellMins[base + startSlot];
+    const openLowNearZs = [];
+    const anyLowNearZs = [];
+    const anyLowAllZs = [];
+    for (let gy = 0; gy < rows; gy++) {
+      const cy = minY + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const idx = gy * cols + gx;
+        const cnt = cellCounts[idx];
+        if (cnt === 0) continue;
+        const base = idx * K;
+        const startSlot = (cnt >= 3 && (cellMins[base + 1] - cellMins[base]) > 0.12) ? 1 : 0;
+        const lowV = cellMins[base + startSlot];
+        cellLow[idx] = lowV;
+        anyLowAllZs.push(lowV);
+        const cx = minX + (gx + 0.5) * cellSize;
+        const r2 = cx * cx + cy * cy;
+        if (r2 >= 7.84 && r2 <= 324) {
+          anyLowNearZs.push(lowV);
+          if (cellMax[idx] - lowV <= 0.24) {
+            openLowNearZs.push(lowV);
+          }
+        }
+      }
     }
 
-    // Pass 2: Compute unbiased mean of road-band dots [cellLow, cellLow + 0.08m] + vertical object occupancy
+    const pickModeRoadSeed = (arr, fallbackZ) => {
+      if (!arr || !arr.length) return fallbackZ;
+      const sorted = arr.slice().sort((a, b) => a - b);
+      if (sorted.length < 12) {
+        const p10 = quantileSorted(sorted, 0.10);
+        const band = sorted.filter((z) => z >= p10 - 0.08 && z <= p10 + 0.16);
+        return band.length ? quantileSorted(band, 0.50) : p10;
+      }
+      const loCap = quantileSorted(sorted, 0.65);
+      const binW = 0.08;
+      let bestCount = -1;
+      let bestStart = sorted[0];
+      for (let i = 0; i < sorted.length; i++) {
+        const v0 = sorted[i];
+        if (v0 > loCap + 0.05) break;
+        let c = 1;
+        for (let j = i + 1; j < sorted.length && sorted[j] <= v0 + binW; j++) c++;
+        if (c > bestCount) {
+          bestCount = c;
+          bestStart = v0;
+        }
+      }
+      const modeBand = sorted.filter((z) => z >= bestStart - 0.02 && z <= bestStart + binW + 0.02);
+      return modeBand.length ? quantileSorted(modeBand, 0.50) : quantileSorted(sorted, 0.25);
+    };
+
+    let seedZ = -1.73;
+    if (openLowNearZs.length >= 6) {
+      seedZ = pickModeRoadSeed(openLowNearZs, -1.73);
+    } else if (anyLowNearZs.length >= 6) {
+      seedZ = pickModeRoadSeed(anyLowNearZs, -1.73);
+    } else if (nearPtsZ.length >= 20) {
+      nearPtsZ.sort((a, b) => a - b);
+      seedZ = quantileSorted(nearPtsZ, 0.08);
+    } else if (anyLowAllZs.length) {
+      seedZ = pickModeRoadSeed(anyLowAllZs, -1.73);
+    }
+
+    const roughCells = [];
+    for (let gy = 0; gy < rows; gy++) {
+      const cy = minY + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const idx = gy * cols + gx;
+        const lowV = cellLow[idx];
+        if (!(lowV < Infinity)) continue;
+        const cx = minX + (gx + 0.5) * cellSize;
+        const r2 = cx * cx + cy * cy;
+        if (r2 <= 484 && cellMax[idx] - lowV <= 0.24 && lowV >= seedZ - 0.25 && lowV <= seedZ + 0.22) {
+          roughCells.push([cx, cy, lowV, 1.0 / (1.0 + 0.03 * Math.sqrt(r2))]);
+        }
+      }
+    }
+    const roughPlane = fitWeightedGroundPlane(roughCells, [0, 0, seedZ], 3, 0.06);
+
+    // Pass 2: Dual-band per cell (lowest cluster vs actual road-arc band near roughPlane) + vertical occupancy
     const bandSum = new Float64Array(numCells);
     const bandCnt = new Uint16Array(numCells);
+    const arcSum = new Float64Array(numCells);
+    const arcCnt = new Uint16Array(numCells);
+    const arcMinX = new Float32Array(numCells); arcMinX.fill(Infinity);
+    const arcMaxX = new Float32Array(numCells); arcMaxX.fill(-Infinity);
+    const arcMinY = new Float32Array(numCells); arcMinY.fill(Infinity);
+    const arcMaxY = new Float32Array(numCells); arcMaxY.fill(-Infinity);
     const objCnt = new Uint16Array(numCells);
     for (let i = 0; i < count; i++) {
       const i3 = i * 3;
@@ -363,6 +443,15 @@
         } else if (relZ >= 0.16 && relZ <= 2.40) {
           if (objCnt[idx] < 65535) objCnt[idx]++;
         }
+        const roughZ = roughPlane[0] * x + roughPlane[1] * y + roughPlane[2];
+        if (Math.abs(z - roughZ) <= 0.11) {
+          arcSum[idx] += z;
+          arcCnt[idx]++;
+          if (x < arcMinX[idx]) arcMinX[idx] = x;
+          if (x > arcMaxX[idx]) arcMaxX[idx] = x;
+          if (y < arcMinY[idx]) arcMinY[idx] = y;
+          if (y > arcMaxY[idx]) arcMaxY[idx] = y;
+        }
       }
     }
 
@@ -379,7 +468,14 @@
         const idx = gy * cols + gx;
         const lowRef = cellLow[idx];
         if (!(lowRef < Infinity)) continue;
-        const zVal = bandCnt[idx] > 0 ? (bandSum[idx] / bandCnt[idx]) : lowRef;
+        let zVal = bandCnt[idx] > 0 ? (bandSum[idx] / bandCnt[idx]) : lowRef;
+        if (arcCnt[idx] >= 2 && bandCnt[idx] > 0) {
+          const arcMean = arcSum[idx] / arcCnt[idx];
+          const arcSpan = Math.hypot(arcMaxX[idx] - arcMinX[idx], arcMaxY[idx] - arcMinY[idx]);
+          if (zVal < arcMean - 0.04 && (arcSpan >= 0.16 || arcCnt[idx] >= bandCnt[idx])) {
+            zVal = arcMean;
+          }
+        }
         rawZ[idx] = zVal;
         hasCell[idx] = 1;
         validCount++;
@@ -394,26 +490,11 @@
     }
     if (validCount < 3) return { ok: false };
 
-    // Exact near-ego road seed Z using median of dominant open-road cluster (0.000m bias)
-    let seedZ = -1.73;
+    // Refined near-ego road seed Z from mode-dominant open-road ring arcs
     if (nearOpenCellZs.length >= 6) {
-      nearOpenCellZs.sort((a, b) => a - b);
-      const p10 = quantileSorted(nearOpenCellZs, 0.10);
-      const band = nearOpenCellZs.filter((z) => z >= p10 - 0.08 && z <= p10 + 0.16);
-      seedZ = band.length ? quantileSorted(band, 0.50) : p10;
+      seedZ = pickModeRoadSeed(nearOpenCellZs, seedZ);
     } else if (nearCellZs.length >= 6) {
-      nearCellZs.sort((a, b) => a - b);
-      const p10 = quantileSorted(nearCellZs, 0.10);
-      const band = nearCellZs.filter((z) => z >= p10 - 0.08 && z <= p10 + 0.16);
-      seedZ = band.length ? quantileSorted(band, 0.50) : p10;
-    } else if (nearPtsZ.length >= 20) {
-      nearPtsZ.sort((a, b) => a - b);
-      seedZ = quantileSorted(nearPtsZ, 0.08);
-    } else {
-      allCellZs.sort((a, b) => a - b);
-      const p10 = quantileSorted(allCellZs, 0.10);
-      const band = allCellZs.filter((z) => z >= p10 - 0.08 && z <= p10 + 0.16);
-      seedZ = band.length ? quantileSorted(band, 0.50) : p10;
+      seedZ = pickModeRoadSeed(nearCellZs, seedZ);
     }
 
     // Stage 1: Initial near-road tilted plane FIRST, then tight open-road BFS seeds
@@ -458,7 +539,7 @@
         if (r2 > 256 || objCnt[idx] > 1) continue;
         const pZ = plane[0] * cx + plane[1] * cy + plane[2];
         const dzP = rawZ[idx] - pZ;
-        if (dzP >= -0.16 && dzP <= 0.08) {
+        if (dzP >= -0.10 && dzP <= 0.08) {
           ground[idx] = 1;
           queue.push(idx);
         }
@@ -522,13 +603,14 @@
         const dz = rawZ[nIdx] - curZ;
         const hasObj = objCnt[nIdx] >= 2;
         const maxUp = hasObj ? (stepDist * 0.04 + 0.02) : (stepDist * 0.065 + 0.03);
-        const maxDn = -(stepDist * 0.09 + 0.05);
+        const maxDn = hasObj ? -(stepDist * 0.045 + 0.025) : -(stepDist * 0.065 + 0.035);
         if (dz > maxUp || dz < maxDn) continue;
         const cx = minX + (nx + 0.5) * cellSize;
         const cy = minY + (ny + 0.5) * cellSize;
         const pZ = plane[0] * cx + plane[1] * cy + plane[2];
         const maxAbovePlane = hasObj ? 0.10 : 0.25;
-        if (rawZ[nIdx] <= pZ + maxAbovePlane && rawZ[nIdx] >= pZ - 0.50) {
+        const maxBelowPlane = hasObj ? 0.10 : 0.26;
+        if (rawZ[nIdx] <= pZ + maxAbovePlane && rawZ[nIdx] >= pZ - maxBelowPlane) {
           ground[nIdx] = 1;
           queue.push(nIdx);
         }
@@ -547,7 +629,7 @@
           const cx = minX + (gx + 0.5) * cellSize;
           const pZ = plane[0] * cx + plane[1] * cy + plane[2];
           const hasObj = objCnt[idx] >= 2;
-          if (rawZ[idx] > pZ + (hasObj ? 0.10 : 0.25) || rawZ[idx] < pZ - 0.50) continue;
+          if (rawZ[idx] > pZ + (hasObj ? 0.10 : 0.25) || rawZ[idx] < pZ - (hasObj ? 0.10 : 0.26)) continue;
           let sumRes = 0;
           let nbCnt = 0;
           for (let oy = -bridgeR; oy <= bridgeR; oy++) {
@@ -568,7 +650,8 @@
           if (nbCnt >= 2) {
             const diff = rawZ[idx] - (pZ + sumRes / nbCnt);
             const upLim = hasObj ? 0.04 : 0.065;
-            if (diff <= upLim && diff >= -0.14) {
+            const dnLim = hasObj ? -0.045 : -0.080;
+            if (diff <= upLim && diff >= dnLim) {
               ground[idx] = 1;
               added++;
             }
@@ -605,7 +688,8 @@
         const pZ = plane[0] * cx + plane[1] * cy + plane[2];
         const diff = rawZ[idx] - pZ;
         const upLim = objCnt[idx] >= 2 ? 0.05 : 0.10;
-        if (diff <= upLim && diff >= -0.22) {
+        const dnLimFar = objCnt[idx] >= 2 ? -0.09 : -0.18;
+        if (diff <= upLim && diff >= dnLimFar) {
           ground[idx] = 1;
         }
       }
@@ -667,13 +751,18 @@
             if (kNeg > 0 && kPos > 0) {
               const interpR = (kPos * rNeg + kNeg * rPos) / (kNeg + kPos);
               const excess = r0 - interpR;
-              if (r0 > rNeg + bumpLim * 0.75 && r0 > rPos + bumpLim * 0.75 && excess > bumpLim) {
+              const dipLim = hasObj ? 0.035 : 0.055;
+              const dip = interpR - r0;
+              if (
+                (r0 > rNeg + bumpLim * 0.75 && r0 > rPos + bumpLim * 0.75 && excess > bumpLim) ||
+                (r0 < rNeg - dipLim * 0.75 && r0 < rPos - dipLim * 0.75 && dip > dipLim)
+              ) {
                 rejected = true;
                 break;
               }
             }
           }
-          // Check B: Surrounding annulus 30th-percentile reference (catches curbs / multi-cell blobs)
+          // Check B: Surrounding annulus reference (catches curbs / multi-cell bumps AND multipath dips)
           if (!rejected) {
             const ring = [];
             const rIn = Math.max(1, R - 1);
@@ -691,9 +780,11 @@
             }
             if (ring.length >= 5) {
               ring.sort((a, b) => a - b);
-              const lowRef = ring[Math.floor(ring.length * 0.30)];
+              const lowRef = ring[Math.floor(ring.length * 0.35)];
+              const medRef = ring[Math.floor(ring.length * 0.50)];
               const ringLim = hasObj ? 0.045 : 0.080;
-              if (r0 - lowRef > ringLim) {
+              const dipRingLim = hasObj ? 0.042 : 0.070;
+              if (r0 - lowRef > ringLim || medRef - r0 > dipRingLim) {
                 rejected = true;
               }
             }

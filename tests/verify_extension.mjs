@@ -2688,6 +2688,79 @@ runTest('realtime_2d_camera_switch_resize_per_cam_and_hover', () => {
   assert.ok(!readmeSrc.includes('Sutherland-Hodgman') && !readmeSrc.includes('Zhang Closeness') && !readmeSrc.includes('aC3pColor'));
 });
 
+runTest('ground_surface_rejects_under_road_multipath_craters', () => {
+  const zTrue = (x, y) => -1.70 + 0.03 * x - 0.02 * y;
+  const pts = [];
+
+  // Realistic concentric LiDAR scan-ring arcs from r=3m to r=26m
+  for (let r = 3.0; r <= 26.0; r += 0.85) {
+    const steps = Math.max(48, Math.round((2 * Math.PI * r) / 0.25));
+    for (let i = 0; i < steps; i++) {
+      const th = (2 * Math.PI * i) / steps;
+      const x = r * Math.cos(th);
+      const y = r * Math.sin(th);
+      // Trap 2: wheel-occluded gap under car #2 at (-9.5..-8.5, 3.5..4.5)
+      if (x >= -9.5 && x <= -8.5 && y >= 3.5 && y <= 4.5) continue;
+      // Trap 3: wet-asphalt 2-cell dip at (4..6, -6..-5)
+      if (x >= 4.0 && x <= 6.0 && y >= -6.0 && y <= -5.0) continue;
+      pts.push(x, y, zTrue(x, y));
+    }
+  }
+
+  // Trap 1: Under car #1 at (8.2, 2.2) — real road arc dots exist AND 5 multipath ghost dots sit -0.14m below
+  for (let gx = 7.2; gx <= 9.2; gx += 0.4) {
+    for (let gy = 1.6; gy <= 2.8; gy += 0.4) {
+      pts.push(gx, gy, zTrue(gx, gy) + 0.85); // vehicle body
+    }
+  }
+  for (let i = 0; i < 5; i++) {
+    const mx = 8.15 + i * 0.12;
+    const my = 2.15 + i * 0.08;
+    pts.push(mx, my, zTrue(mx, my) - 0.14);
+  }
+
+  // Trap 2: Under car #2 at (-9, 4) — NO road dots in (-9.5..-8.5, 3.5..4.5), ONLY 6 multipath dots -0.13m below + car above
+  for (let gx = -9.4; gx <= -8.6; gx += 0.35) {
+    for (let gy = 3.6; gy <= 4.4; gy += 0.35) {
+      pts.push(gx, gy, zTrue(gx, gy) + 0.90);
+    }
+  }
+  for (let i = 0; i < 6; i++) {
+    const mx = -9.3 + i * 0.12;
+    const my = 3.8 + i * 0.06;
+    pts.push(mx, my, zTrue(mx, my) - 0.13);
+  }
+
+  // Trap 3: Open 2-cell wet-asphalt multipath dip at (4.5, -5.5) & (5.5, -5.5) at -0.11m below road
+  for (let i = 0; i < 8; i++) {
+    const mx = 4.2 + i * 0.22;
+    const my = -5.5 + (i % 2) * 0.15;
+    pts.push(mx, my, zTrue(mx, my) - 0.11);
+  }
+
+  const surf = M.buildGroundSurfaceModel(new Float32Array(pts));
+  assert.strictEqual(surf.ok, true);
+
+  const zCar1 = M.sampleGroundSurfaceZ(surf, 8.3, 2.3);
+  const zCar2 = M.sampleGroundSurfaceZ(surf, -9.0, 4.0);
+  const zWet = M.sampleGroundSurfaceZ(surf, 5.0, -5.5);
+  assert.ok(Math.abs(zCar1 - zTrue(8.3, 2.3)) < 0.025, `Co-located multipath crater under car #1: diff=${(zCar1 - zTrue(8.3, 2.3)).toFixed(4)}m`);
+  assert.ok(Math.abs(zCar2 - zTrue(-9.0, 4.0)) < 0.025, `Occluded multipath crater under car #2: diff=${(zCar2 - zTrue(-9.0, 4.0)).toFixed(4)}m`);
+  assert.ok(Math.abs(zWet - zTrue(5.0, -5.5)) < 0.025, `Wet-asphalt 2-cell multipath crater: diff=${(zWet - zTrue(5.0, -5.5)).toFixed(4)}m`);
+
+  // Verify zero downward craters > 4cm across the entire scanned area (r in [4..22])
+  let craterCount = 0;
+  for (let y = -18; y <= 18; y += 1.0) {
+    for (let x = -18; x <= 18; x += 1.0) {
+      const r = Math.hypot(x, y);
+      if (r < 4 || r > 22) continue;
+      const sz = M.sampleGroundSurfaceZ(surf, x, y);
+      if (zTrue(x, y) - sz > 0.04) craterCount++;
+    }
+  }
+  assert.strictEqual(craterCount, 0, `Expected 0 ground craters > 4cm, found ${craterCount}`);
+});
+
 await Promise.all(pendingTests);
 const passed = results.filter((r) => r.passed).length;
 const failed = results.filter((r) => !r.passed);
