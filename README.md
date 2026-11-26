@@ -26,7 +26,7 @@
   - Đặt trước góc hướng tạo hộp (`0°`, `+90°`, `-90°`, `180°` hoặc góc bất kỳ) để hộp mới sinh ra khớp ngay chiều xe quy định của dự án.
   - Tích hợp **Fit sát điểm (`T`)**, **Căn thẳng hướng (`Y`)**, **Khớp sát góc chữ L cố định kích thước (`A`)**, **Bám đất (`B`)**, **Áp kích thước chuẩn theo nhãn (`W`)**, **Đồng bộ kích thước theo Track (`S`)**, và **Kiểm lỗi nhanh (`Q`)**.
 - **Hiển thị Point Cloud & Cuboid ổn định, sắc nét**:
-  - Đổi 3 chế độ màu point cloud (`Màu gốc`, `Trắng #FFF`, `Theo chiều cao Z`), 6 hình dạng điểm, cỡ điểm, độ sáng làm nổi bật điểm nằm trong hộp, cùng 5 kiểu hiển thị hộp không gây chớp nháy.
+  - Đổi 3 chế độ màu point cloud (`Màu gốc`, `Trắng #FFF`, `Theo chiều cao Z`), 18 hình dạng điểm (vuông, tròn, thoi, trái tim, tim rỗng, ngôi sao, tam giác, ngũ giác, lục giác, bông hoa, cỏ 4 lá...), cỡ điểm, độ sáng làm nổi bật điểm nằm trong hộp, cùng 5 kiểu hiển thị hộp không gây chớp nháy.
 
 ---
 

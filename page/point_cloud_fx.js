@@ -2,7 +2,7 @@
  * ZERO-SHARED-STATE Single-Pass GPU Uniform Architecture:
  * - NEVER mutates mat.size, mat.vertexColors, mat.color, or geo.attributes.color (avoids host plugin_1 300ms interval fight!)
  * - Stores extension colors & boost tiers in private vertex attributes (aC3pColor, aPointBoost)
- * - Controls Point Size (uPointSizeMul), Brightness Tiers (uOutGain/uInGain/uSelGain/uBaseLift), and 6 Shapes (uPointShape) in GPU uniforms
+ * - Controls Point Size (uPointSizeMul), Brightness Tiers (uOutGain/uInGain/uSelGain/uBaseLift), and 18 Shapes (uPointShape) in GPU uniforms
  * - Removes any stale coplanar overlay point clouds
  */
 (() => {
@@ -159,7 +159,7 @@
     };
 
     const prevOnBeforeCompile = typeof mat.onBeforeCompile === 'function' ? mat.onBeforeCompile : null;
-    mat.customProgramCacheKey = () => 'cvat3dpro_pts_v2';
+    mat.customProgramCacheKey = () => 'cvat3dpro_pts_v3';
     mat.onBeforeCompile = (shader, renderer) => {
       if (prevOnBeforeCompile) {
         try {
@@ -241,8 +241,57 @@ if (uPointShape > 0.5) {
   } else if (uPointShape < 4.5) {
     float c3pR = length(c3pUv);
     if (c3pR > 1.0 || c3pR < 0.46) discard;
-  } else {
+  } else if (uPointShape < 5.5) {
     if (min(abs(c3pUv.x), abs(c3pUv.y)) > 0.34) discard;
+  } else if (uPointShape < 6.5) {
+    vec2 hp = vec2(c3pUv.x * 1.22, -c3pUv.y * 1.22 + 0.12);
+    float ha = hp.x * hp.x + hp.y * hp.y - 1.0;
+    if (ha * ha * ha - hp.x * hp.x * hp.y * hp.y * hp.y > 0.0) discard;
+  } else if (uPointShape < 7.5) {
+    vec2 hp = vec2(c3pUv.x * 1.22, -c3pUv.y * 1.22 + 0.12);
+    float ha = hp.x * hp.x + hp.y * hp.y - 1.0;
+    float hv = ha * ha * ha - hp.x * hp.x * hp.y * hp.y * hp.y;
+    vec2 ihp = vec2(c3pUv.x * 2.15, -c3pUv.y * 2.15 + 0.22);
+    float iha = ihp.x * ihp.x + ihp.y * ihp.y - 1.0;
+    float ihv = iha * iha * iha - ihp.x * ihp.x * ihp.y * ihp.y * ihp.y;
+    if (hv > 0.0 || ihv <= 0.0) discard;
+  } else if (uPointShape < 8.5) {
+    float sr = length(c3pUv);
+    float sa = atan(c3pUv.x, -c3pUv.y + 1e-5);
+    float sk = 6.283185 / 5.0;
+    float sf = abs(mod(sa + sk * 0.5, sk) - sk * 0.5) / (sk * 0.5);
+    if (sr > mix(1.0, 0.42, sf)) discard;
+  } else if (uPointShape < 9.5) {
+    vec2 tp = vec2(c3pUv.x, -c3pUv.y);
+    if (tp.y < -0.75 || abs(tp.x) * 1.732 + tp.y > 0.88) discard;
+  } else if (uPointShape < 10.5) {
+    float pr = length(c3pUv);
+    float pa = atan(c3pUv.x, -c3pUv.y + 1e-5) + 3.141593;
+    float pk = 6.283185 / 5.0;
+    float pmod = mod(pa + pk * 0.5, pk) - pk * 0.5;
+    if (pr * cos(pmod) > 0.78) discard;
+  } else if (uPointShape < 11.5) {
+    vec2 ap = abs(c3pUv);
+    if (ap.y > 0.866 || ap.x * 0.866 + ap.y * 0.5 > 0.866) discard;
+  } else if (uPointShape < 12.5) {
+    float m = max(abs(c3pUv.x), abs(c3pUv.y));
+    if (m > 0.95 || m < 0.55) discard;
+  } else if (uPointShape < 13.5) {
+    float br = length(c3pUv);
+    if (br > 0.36 && (br < 0.64 || br > 0.98)) discard;
+  } else if (uPointShape < 14.5) {
+    if (min(abs(c3pUv.x - c3pUv.y), abs(c3pUv.x + c3pUv.y)) > 0.42) discard;
+  } else if (uPointShape < 15.5) {
+    float fr = length(c3pUv);
+    float fa = atan(c3pUv.x, -c3pUv.y + 1e-5);
+    if (fr > 0.72 + 0.26 * cos(fa * 5.0)) discard;
+  } else if (uPointShape < 16.5) {
+    float cr = length(c3pUv);
+    float ca = atan(c3pUv.x, -c3pUv.y + 1e-5);
+    if (cr > 0.68 - 0.28 * cos(ca * 4.0)) discard;
+  } else {
+    vec2 sp = abs(c3pUv);
+    if (sqrt(max(sp.x, 0.0)) + sqrt(max(sp.y, 0.0)) > 1.05) discard;
   }
 }
 if (uHighlightOn > 0.5) {

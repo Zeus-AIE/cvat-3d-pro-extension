@@ -569,9 +569,29 @@ runTest('ui_redesign_dock_clean_front_header_and_single_pass_gpu_fx', () => {
   assert.ok(perspShader.uniforms.uSelGain.value > perspShader.uniforms.uInGain.value);
   assert.ok(perspShader.uniforms.uInGain.value > perspShader.uniforms.uOutGain.value);
 
+  // Extended point shapes: heart, heartRing, star, triangle, pentagon, hexagon, squareRing, bullseye, xmark, flower, clover, sparkle
+  const expectedShapes = [
+    'square', 'circle', 'soft', 'diamond', 'ring', 'cross',
+    'heart', 'heartRing', 'star', 'triangle', 'pentagon', 'hexagon',
+    'squareRing', 'bullseye', 'xmark', 'flower', 'clover', 'sparkle',
+  ];
+  assert.equal(Object.keys(M.POINT_SHAPE_CODES).length, expectedShapes.length);
+  expectedShapes.forEach((shapeName, idx) => {
+    assert.equal(M.POINT_SHAPE_CODES[shapeName], idx);
+    assert.equal(M.sanitizeSettings({ pointShape: shapeName }).pointShape, shapeName);
+    liveSettings.pointShape = shapeName;
+    pfxSandbox.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+    assert.equal(perspShader.uniforms.uPointShape.value, idx);
+  });
+  assert.equal(perspMat.getCompiles(), 1, 'Zero shader recompiles across all 18 point shapes');
+  assert.ok(!perspShader.fragmentShader.includes('pow('), 'Shader avoids pow(0, ...) NaN trap on WebGL drivers');
+
   // 4. ui_panel.js wires select dropdowns, pointShape, pointBrightness, stepper & numeric input + anti-shift CSS
   const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
   assert.ok(panelSrc.includes('pointShape'));
+  expectedShapes.forEach((shapeName) => {
+    assert.ok(panelSrc.includes(`'${shapeName}'`), `ui_panel.js must list point shape option '${shapeName}'`);
+  });
   assert.ok(panelSrc.includes('pointBrightness'));
   assert.ok(panelSrc.includes("setAttribute('role', 'tablist')"));
   assert.ok(panelSrc.includes("setAttribute('role', 'toolbar')"));

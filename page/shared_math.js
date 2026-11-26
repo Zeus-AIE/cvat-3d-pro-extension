@@ -30,7 +30,7 @@
     highlightBoxPoints: true,
     pointSizeMultiplier: 1.0,
     pointBrightness: 1.0,
-    pointShape: 'square', // 'square' | 'circle' | 'soft' | 'diamond' | 'ring' | 'cross'
+    pointShape: 'square', // 'square' | 'circle' | 'soft' | 'diamond' | 'ring' | 'cross' | 'heart' | 'heartRing' | 'star' | 'triangle' | 'pentagon' | 'hexagon' | 'squareRing' | 'bullseye' | 'xmark' | 'flower' | 'clover' | 'sparkle'
     cuboidBrightness: 1.0,
     cuboidStyle: 'box', // 'box' | 'wire' | 'corners' | 'footprint' | 'neon'
     autoGroundOnFit: true,
@@ -64,6 +64,18 @@
     diamond: 3,
     ring: 4,
     cross: 5,
+    heart: 6,
+    heartRing: 7,
+    star: 8,
+    triangle: 9,
+    pentagon: 10,
+    hexagon: 11,
+    squareRing: 12,
+    bullseye: 13,
+    xmark: 14,
+    flower: 15,
+    clover: 16,
+    sparkle: 17,
   };
 
   function parseRadiiString(raw) {
@@ -107,7 +119,7 @@
       : [];
     const pointSize = Number(raw.pointSizeMultiplier);
     const pointBri = Number(raw.pointBrightness);
-    const validPointShapes = ['square', 'circle', 'soft', 'diamond', 'ring', 'cross'];
+    const validPointShapes = Object.keys(POINT_SHAPE_CODES);
     const pointShape = validPointShapes.includes(raw.pointShape) ? raw.pointShape : d.pointShape;
     const cuboidBri = Number(raw.cuboidBrightness);
     const validStyles = ['box', 'wire', 'corners', 'footprint', 'neon'];

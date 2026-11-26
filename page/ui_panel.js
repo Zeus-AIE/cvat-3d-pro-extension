@@ -532,6 +532,18 @@
           ['diamond', '◆ Hình thoi'],
           ['ring', '○ Vòng rỗng'],
           ['cross', '✚ Dấu cộng'],
+          ['heart', '♥ Trái tim'],
+          ['heartRing', '♡ Tim rỗng'],
+          ['star', '★ Ngôi sao'],
+          ['triangle', '▲ Tam giác'],
+          ['pentagon', '⬟ Ngũ giác'],
+          ['hexagon', '⬢ Lục giác'],
+          ['squareRing', '□ Vuông rỗng'],
+          ['bullseye', '◉ Bia tròn'],
+          ['xmark', '✖ Dấu nhân'],
+          ['flower', '✿ Bông hoa'],
+          ['clover', '♣ Cỏ 4 lá'],
+          ['sparkle', '✦ Lấp lánh'],
         ],
         onChange: (psVal) => {
           B.updateSettings({ pointShape: psVal }, { fromSlider: true });
