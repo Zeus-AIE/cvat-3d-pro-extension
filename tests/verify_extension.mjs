@@ -1,0 +1,1732 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+
+const require = createRequire(import.meta.url);
+const EXT_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+const M = require(path.join(EXT_DIR, 'page', 'shared_math.js'));
+
+const results = [];
+const pendingTests = [];
+function runTest(name, fn) {
+  const p = Promise.resolve()
+    .then(() => fn())
+    .then(() => {
+      results.push({ name, passed: true });
+    })
+    .catch((err) => {
+      results.push({ name, passed: false, error: String(err && err.stack ? err.stack : err) });
+    });
+  pendingTests.push(p);
+}
+
+runTest('manifest_and_syntax_check', () => {
+  const manifestPath = path.join(EXT_DIR, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(manifest.manifest_version, 3);
+  const filesToCheck = new Set([
+    manifest.background.service_worker,
+    ...Object.values(manifest.icons),
+    ...Object.values(manifest.action.default_icon),
+    manifest.action.default_popup,
+  ]);
+  for (const cs of manifest.content_scripts) {
+    (cs.js || []).forEach((f) => filesToCheck.add(f));
+    (cs.css || []).forEach((f) => filesToCheck.add(f));
+  }
+  for (const rel of filesToCheck) {
+    const full = path.join(EXT_DIR, rel);
+    assert.ok(fs.existsSync(full), `Missing manifest asset: ${rel}`);
+    if (rel.endsWith('.js')) {
+      execFileSync(process.execPath, ['--check', full], { stdio: 'pipe' });
+    }
+  }
+  execFileSync(process.execPath, ['--check', path.join(EXT_DIR, 'popup.js')], { stdio: 'pipe' });
+});
+
+runTest('settings_sanitization_and_v2_fields', () => {
+  assert.deepEqual(M.parseRadiiString('50, 10, 20; 10, abc, -5'), [10, 20, 50]);
+  const s = M.sanitizeSettings({
+    pointSizeMultiplier: 99,
+    cuboidBrightness: 5.0,
+    cuboidStyle: 'neon',
+    rangeRingGroundZOffset: -12,
+    rangeRingRadii: [30, 10],
+  });
+  assert.equal(s.pointSizeMultiplier, 8);
+  assert.equal(s.cuboidBrightness, 2.2);
+  assert.equal(s.cuboidStyle, 'neon');
+  assert.equal(s.rangeRingGroundZOffset, -5);
+  assert.deepEqual(s.rangeRingRadii, [10, 30]);
+  const fallback = M.sanitizeSettings({ cuboidStyle: 'invalid_style', cuboidBrightness: 0.1 });
+  assert.equal(fallback.cuboidStyle, 'box');
+  assert.equal(fallback.cuboidBrightness, 0.4);
+});
+
+runTest('brightness_multiplier_color_math', () => {
+  const dim = M.applyBrightnessToHex('#64c832', 0.5);
+  const norm = M.applyBrightnessToHex('#64c832', 1.0);
+  const bright = M.applyBrightnessToHex('#64c832', 1.8);
+  assert.equal(norm, 0x64c832);
+  assert.ok(((dim >> 8) & 255) < ((norm >> 8) & 255), 'Dim green must decrease');
+  assert.ok(((bright >> 16) & 255) > ((norm >> 16) & 255), 'Bright red must increase');
+  assert.equal(M.applyBrightnessToHex(0xffffff, 2.2), 0xffffff, 'Must clamp cleanly at 255');
+});
+
+runTest('ground_z_and_projection_clipping', () => {
+  const pts = new Float32Array(3 * 300);
+  for (let i = 0; i < 300; i++) {
+    pts[i * 3 + 0] = 5 + (i % 15);
+    pts[i * 3 + 1] = -8 + (i % 10);
+    pts[i * 3 + 2] = -1.72 + (i % 7) * 0.01;
+  }
+  const gz = M.estimateGroundZ(pts);
+  assert.ok(gz >= -1.75 && gz <= -1.66, `Unexpected groundZ=${gz}`);
+
+  const viewId = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const projSimple = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -0.2, 0];
+  const scrCenter = M.projectWorldToScreen(viewId, projSimple, 1000, 800, 0, 0, -10);
+  assert.ok(scrCenter !== null);
+  assert.ok(Math.abs(scrCenter[0] - 500) < 1e-4 && Math.abs(scrCenter[1] - 400) < 1e-4);
+  assert.equal(M.projectWorldToScreen(viewId, projSimple, 1000, 800, 0, 0, 5), null);
+  const clipped = M.clipSegmentNearPlane(viewId, projSimple, 1000, 800, [0, 0, 5], [0, 0, -10], 0.1);
+  assert.ok(clipped !== null && clipped.length === 4);
+});
+
+runTest('obb_point_highlights', () => {
+  const cloudPos = new Float32Array([10, -2, -1, 25, 4, -1, -30, -30, 0]);
+  const baseCol = new Float32Array(cloudPos.length).fill(0.5);
+  const outCol = new Float32Array(cloudPos.length);
+  const hl = M.computeCuboidPointHighlights(cloudPos, baseCol, outCol, [
+    { cx: 10, cy: -2, cz: -1, rx: 0, ry: 0, rz: 0, sx: 4, sy: 2, sz: 2, color: '#ff0000', selected: false },
+    { cx: 25, cy: 4, cz: -1, rx: 0, ry: 0, rz: 0, sx: 4, sy: 2, sz: 2, color: '#00ff00', selected: true },
+  ]);
+  assert.equal(hl.insidePositions.length, 3);
+  assert.equal(hl.selectedPositions.length, 3);
+  assert.equal(outCol[6], 0.5);
+});
+
+runTest('height_colormap_and_smart_ground_snap', () => {
+  const [dx, dy, dz] = M.rotateLocalDeltaXYZ(0, 0, Math.PI / 2, 1.0, 0, 0);
+  assert.ok(Math.abs(dx) < 1e-6 && Math.abs(dy - 1.0) < 1e-6 && Math.abs(dz) < 1e-6);
+  assert.ok(Math.abs(M.flipYaw180(Math.PI * 1.5) - Math.PI * 0.5) < 1e-6);
+
+  const hColors = M.computeHeightColors(new Float32Array([0, 0, -1.7, 0, -10, -0.5, 0, -10, 1.5]), -1.7);
+  assert.equal(hColors.length, 9);
+  assert.ok(hColors[2] > hColors[0], 'Road point must be blue-dominant');
+  assert.ok(hColors[6] > hColors[7], 'High point must be warm red/magenta');
+
+  const slopePts = [];
+  for (let i = 0; i < 60; i++) {
+    const angle = (i / 60) * Math.PI * 2;
+    const rx = Math.cos(angle) * 2.5;
+    const ry = -20 + Math.sin(angle) * 3.5;
+    const rz = -1.70 + 0.04 * (-ry);
+    slopePts.push(rx, ry, rz);
+  }
+  const floatingCar = [0, -20, 0.40, 0, 0, Math.PI * 1.5, 4.4, 1.9, 1.5];
+  const estLocalGz = M.estimateLocalGroundZForCuboid(new Float32Array(slopePts), floatingCar, -1.70);
+  assert.ok(Math.abs(estLocalGz - (-0.90)) < 0.08, `Expected local sloped road ~ -0.90, got ${estLocalGz}`);
+  const snappedCar = M.computeGroundSnappedPoints(floatingCar, estLocalGz);
+  assert.ok(Math.abs((snappedCar[2] - snappedCar[8] * 0.5) - estLocalGz) < 1e-6);
+});
+
+runTest('auto_tight_fit_with_occlusion_anchor', () => {
+  // Synthetic road around z = -1.70 plus a partially scanned Pedestrian at (10, 0, -0.85)
+  const pts = [];
+  for (let gx = 6; gx <= 14; gx += 0.5) {
+    for (let gy = -4; gy <= 4; gy += 0.5) {
+      pts.push(gx, gy, -1.70);
+    }
+  }
+  // Pedestrian vertical cluster covering x in [9.7, 10.3], y in [-0.3, 0.3], z in [-1.52, 0.0]
+  for (let z = -1.52; z <= 0.01; z += 0.1) {
+    for (const px of [9.7, 10.0, 10.3]) {
+      for (const py of [-0.3, 0.0, 0.3]) {
+        pts.push(px, py, z);
+      }
+    }
+  }
+  const oversizedBox = [10.4, 0.2, -0.4, 0, 0, 0, 1.4, 1.3, 2.2];
+  const fitRes = M.computeTightFitBox(new Float32Array(pts), oversizedBox, {
+    labelName: 'Pedestrian',
+    fallbackGroundZ: -1.70,
+    autoGround: true,
+  });
+  assert.equal(fitRes.ok, true);
+  assert.ok(Math.abs(fitRes.points[0] - 10.0) < 0.15, `Center X should shrink to ~10.0, got ${fitRes.points[0]}`);
+  assert.ok(Math.abs(fitRes.points[1] - 0.0) < 0.15, `Center Y should shrink to ~0.0, got ${fitRes.points[1]}`);
+  assert.ok(fitRes.points[6] < 1.0 && fitRes.points[7] < 1.0, 'Dimensions should tighten onto cluster');
+  const bottomZ = fitRes.points[2] - fitRes.points[8] * 0.5;
+  assert.ok(Math.abs(bottomZ - (-1.70)) < 0.08, `Auto-ground must place bottom near -1.70, got ${bottomZ}`);
+});
+
+runTest('l_shape_yaw_alignment_no_flip', () => {
+  // Generate an L-shaped car point corner rotated by exact +20 degrees around (15, 0)
+  const trueYaw = (20 * Math.PI) / 180;
+  const pts = [];
+  const c = Math.cos(trueYaw);
+  const s = Math.sin(trueYaw);
+  const pushLocal = (lx, ly, lz) => {
+    pts.push(15 + lx * c - ly * s, 0 + lx * s + ly * c, lz);
+  };
+  for (let u = -2.1; u <= 2.1; u += 0.25) pushLocal(u, -0.95, -0.9);
+  for (let v = -0.95; v <= 0.95; v += 0.25) pushLocal(-2.1, v, -0.9);
+  // Add floor points that should be ignored
+  for (let x = 11; x <= 19; x += 1) for (let y = -4; y <= 4; y += 1) pts.push(x, y, -1.72);
+
+  const misalignedBox = [15, 0, -0.9, 0, 0, 0, 4.5, 2.0, 1.55];
+  const yawRes = M.computeLShapeYaw(new Float32Array(pts), misalignedBox, 35);
+  assert.equal(yawRes.ok, true);
+  assert.ok(Math.abs(yawRes.yawRad - trueYaw) < (4 * Math.PI) / 180, `Expected ~20 deg (${trueYaw.toFixed(3)}), got ${yawRes.yawRad.toFixed(3)}`);
+});
+
+runTest('class_prior_and_bev_iou_and_qa_scanner', () => {
+  const carPrior = M.computePriorSizedBox([10, 2, -0.5, 0, 0, 0, 1, 1, 1], 'Car', { snapGround: true, groundZ: -1.7 });
+  assert.equal(carPrior.changed, true);
+  assert.deepEqual(carPrior.points.slice(6, 9), [4.5, 1.9, 1.55]);
+  assert.ok(Math.abs((carPrior.points[2] - carPrior.points[8] * 0.5) - (-1.7)) < 1e-6);
+
+  // BEV IoU: identical boxes -> 1.0, disjoint -> 0
+  const b1 = [10, 0, -1, 0, 0, 0.3, 4, 2, 1.5];
+  assert.ok(Math.abs(M.bevRotatedIoU(b1, b1) - 1.0) < 1e-5);
+  assert.equal(M.bevRotatedIoU(b1, [30, 30, -1, 0, 0, 0, 4, 2, 1.5]), 0);
+
+  // QA scanner catches EMPTY, OUT>50m, FLOAT, SIZE?, OVERLAP
+  const groundPts = new Float32Array([-10, -10, -1.7, 10, 10, -1.7, 0, 0, -1.7]);
+  const issues = M.scanFrameQualityIssues(
+    [
+      { clientID: 1, label: 'Car', points: [65, 0, -1.0, 0, 0, 0, 4.5, 1.9, 1.55] }, // OUT>50m + EMPTY
+      { clientID: 2, label: 'Pedestrian', points: [8, 0, 0.5, 0, 0, 0, 0.5, 0.5, 3.8] }, // FLOAT + SIZE? + EMPTY
+      { clientID: 3, label: 'Car', points: [8, 0, 0.5, 0, 0, 0, 4.4, 1.9, 1.5] }, // OVERLAP with #2 + EMPTY
+    ],
+    groundPts,
+    -1.7,
+    50,
+  );
+  const tags = new Set(issues.map((x) => x.tag));
+  assert.ok(tags.has('OUT>50m'));
+  assert.ok(tags.has('EMPTY'));
+  assert.ok(tags.has('SIZE?'));
+  assert.ok(tags.has('OVERLAP'));
+});
+
+runTest('host_dedup_classifier', () => {
+  const hostAll = M.classifyHostAppearanceLabels([
+    'Outlined borders',
+    'Project selected cuboid only',
+    'Show distance to ego',
+    'Show range rings (10/20/30/50 m)',
+    'Keyboard move / rotate (front view)',
+  ]);
+  assert.deepEqual(hostAll, {
+    hasSelectedOnly: true,
+    hasDistance: true,
+    hasRangeRings: true,
+    hasKeyboardNudge: true,
+  });
+});
+
+runTest('differentiated_cuboid_brightness_and_point_highlight_contrast', () => {
+  const lum = (hex) => {
+    const r = (hex >> 16) & 255;
+    const g = (hex >> 8) & 255;
+    const b = hex & 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const rgbLum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+  for (const baseBri of [0.5, 1.0, 1.8]) {
+    const effOut = M.computeEffectiveCuboidBrightness(baseBri, false, true);
+    const effSelNoHl = M.computeEffectiveCuboidBrightness(baseBri, true, false);
+    const effSelHl = M.computeEffectiveCuboidBrightness(baseBri, true, true);
+    assert.ok(effSelHl > effSelNoHl && effSelNoHl > effOut, `Selected box brightness must exceed unselected at bri=${baseBri}`);
+
+    const hexOut = M.applyBrightnessToHex('#3b82f6', effOut);
+    const hexSel = M.applyBrightnessToHex('#3b82f6', effSelHl);
+    assert.ok(lum(hexSel) > lum(hexOut), `Selected cuboid color must have higher luminance at bri=${baseBri}`);
+
+    const ptOut = M.boostHighlightColor('#3b82f6', false, baseBri);
+    const ptSel = M.boostHighlightColor('#3b82f6', true, baseBri);
+    assert.ok(rgbLum(ptSel) > rgbLum(ptOut), `Selected box-point color must exceed unselected at bri=${baseBri}`);
+  }
+
+  // Increasing base slider brightness increases luminance for BOTH unselected & selected box points
+  assert.ok(
+    rgbLum(M.boostHighlightColor('#22c55e', false, 1.8)) > rgbLum(M.boostHighlightColor('#22c55e', false, 0.5)),
+    'Unselected box points must scale with cuboidBrightness',
+  );
+  assert.ok(
+    rgbLum(M.boostHighlightColor('#22c55e', true, 1.8)) > rgbLum(M.boostHighlightColor('#22c55e', true, 0.5)),
+    'Selected box points must scale with cuboidBrightness',
+  );
+
+  // computeCuboidPointHighlights threads brightness into inside/selected point color buffers
+  const pos = new Float32Array([10, 0, 0, 20, 0, 0]);
+  const base = new Float32Array(6).fill(0.5);
+  const out = new Float32Array(6);
+  const hl = M.computeCuboidPointHighlights(pos, base, out, [
+    { cx: 10, cy: 0, cz: 0, rx: 0, ry: 0, rz: 0, sx: 2, sy: 2, sz: 2, color: '#3b82f6', selected: false },
+    { cx: 20, cy: 0, cz: 0, rx: 0, ry: 0, rz: 0, sx: 2, sy: 2, sz: 2, color: '#3b82f6', selected: true },
+  ], 1.5);
+  assert.ok(rgbLum(Array.from(hl.selectedColors)) > rgbLum(Array.from(hl.insideColors)));
+});
+
+runTest('cuboid_fx_zero_flicker_and_shader_stability', () => {
+  const lum = (hex) => 0.2126 * ((hex >> 16) & 255) + 0.7152 * ((hex >> 8) & 255) + 0.0722 * (hex & 255);
+  const makeColor = (initHex) => {
+    let h = initHex;
+    return {
+      getHex: () => h,
+      setHex: (v) => { h = v; },
+    };
+  };
+  const makeBoxStub = (initHex, op) => {
+    let matNeedsUpdateCount = 0;
+    let edgeNeedsUpdateCount = 0;
+    let planeMutated = false;
+    const mat = {
+      color: makeColor(initHex),
+      transparent: true,
+      depthWrite: true,
+      polygonOffset: false,
+      polygonOffsetFactor: 0,
+      polygonOffsetUnits: 0,
+      depthTest: true,
+      opacity: op,
+      set needsUpdate(v) { if (v) matNeedsUpdateCount++; },
+      get needsUpdate() { return false; },
+    };
+    const edgeMat = {
+      color: makeColor(initHex),
+      transparent: true,
+      depthWrite: true,
+      opacity: 1,
+      set needsUpdate(v) { if (v) edgeNeedsUpdateCount++; },
+      get needsUpdate() { return false; },
+    };
+    const helperPlane = {
+      material: {
+        get opacity() { return 0; },
+        set opacity(_) { planeMutated = true; },
+        set depthWrite(_) { planeMutated = true; },
+      },
+    };
+    const edgeLines = { isLineSegments: true, material: edgeMat, renderOrder: 1 };
+    const mesh = {
+      material: mat,
+      renderOrder: 1,
+      children: [edgeLines, helperPlane],
+    };
+    return {
+      mesh,
+      mat,
+      edgeMat,
+      getMatUpdates: () => matNeedsUpdateCount,
+      getEdgeUpdates: () => edgeNeedsUpdateCount,
+      isPlaneMutated: () => planeMutated,
+    };
+  };
+
+  const b1 = makeBoxStub(0x3366cc, 0.4); // unselected
+  const b2 = makeBoxStub(0x3366cc, 0.4); // selected (different mesh material per cuboid)
+  const settings = { cuboidStyle: 'box', cuboidBrightness: 1.3, highlightBoxPoints: true };
+  const sandbox = {
+    window: null,
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      getSettings: () => settings,
+      getShapesAppearanceConfig: () => ({ opacity: 35, selectedOpacity: 72, colorBy: 'Label', outlined: false, outlineColor: '#ffffff' }),
+      resolveCuboidBaseColor: (st) => (st && st.label && st.label.color) || '#3366cc',
+      get3DRuntime: () => ({
+        activatedStateID: 2,
+        states: [
+          { clientID: 1, label: { color: '#3366cc' } },
+          { clientID: 2, label: { color: '#3366cc' } },
+        ],
+        canvasInstance: {},
+      }),
+      findCanvas3DViewsAndObjects: () => ({
+        drawnObjects: {
+          1: { cuboid: { perspective: b1.mesh, top: { material: b1.mat, children: [] } } },
+          2: { cuboid: { perspective: b2.mesh, top: { material: b2.mat, children: [] } } },
+        },
+      }),
+    },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'cuboid_fx.js'), 'utf8'), sandbox);
+
+  // Frame 1: initializes depthWrite/polygonOffset ONCE
+  sandbox.__CVAT3DPRO_CUBOIDFX__.syncCuboidFX({});
+  assert.equal(b1.getMatUpdates(), 1);
+  assert.equal(b2.getMatUpdates(), 1);
+  assert.equal(b1.isPlaneMutated(), false, 'Invisible helper plane must never be touched');
+
+  // Respect live CVAT opacity sliders (0.35 unselected vs 0.72 selected)
+  assert.ok(Math.abs(b1.mat.opacity - 0.35) < 1e-4);
+  assert.ok(Math.abs(b2.mat.opacity - 0.72) < 1e-4);
+
+  // Selected cuboid must be visibly brighter than unselected cuboid
+  assert.ok(lum(b2.mat.color.getHex()) > lum(b1.mat.color.getHex()));
+  assert.ok(lum(b2.edgeMat.color.getHex()) > lum(b1.edgeMat.color.getHex()));
+
+  // Frame 2 (steady frame) & Frame 3 (brightness slider dragged): ZERO shader recompilations!
+  settings.cuboidBrightness = 1.9;
+  sandbox.__CVAT3DPRO_CUBOIDFX__.syncCuboidFX({});
+  sandbox.__CVAT3DPRO_CUBOIDFX__.syncCuboidFX({});
+  assert.equal(b1.getMatUpdates(), 1, 'No shader recompilation on subsequent frames or brightness change');
+  assert.equal(b2.getMatUpdates(), 1, 'No shader recompilation on subsequent frames or brightness change');
+  assert.equal(b1.getEdgeUpdates(), 1);
+  assert.equal(b2.getEdgeUpdates(), 1);
+});
+
+runTest('point_brightness_tiers_and_single_pass_highlights', () => {
+  // Highlight OFF: equal gain across outside/inside/selected, increasing monotonically with slider
+  const offLo = M.computePointBrightnessTiers(0.5, false);
+  const offHi = M.computePointBrightnessTiers(2.0, false);
+  assert.equal(offLo.outside, offLo.inside);
+  assert.equal(offLo.inside, offLo.selected);
+  assert.ok(offHi.outside > offLo.outside);
+
+  // Highlight ON: selected > inside > outside at every brightness level, and all 3 scale with slider
+  for (const b of [0.5, 1.0, 1.8]) {
+    const t = M.computePointBrightnessTiers(b, true);
+    assert.ok(t.selected > t.inside && t.inside > t.outside, `Expected selected > inside > outside at bri=${b}`);
+  }
+  const onLo = M.computePointBrightnessTiers(0.6, true);
+  const onHi = M.computePointBrightnessTiers(1.9, true);
+  assert.ok(onHi.outside > onLo.outside && onHi.inside > onLo.inside && onHi.selected > onLo.selected);
+
+  // In-place single-pass point classifier writes aPointBoost: 0 (outside), 1 (inside), 2 (selected)
+  const pos = new Float32Array([
+    10, 0, 0,   // inside unselected box 1
+    20, 0, 0,   // inside selected box 2
+    -40, -40, 0, // outside all boxes
+  ]);
+  const baseCol = new Float32Array([0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.4, 0.5, 0.6]);
+  const outCol = new Float32Array(9);
+  const outBoost = new Float32Array(3);
+  const res = M.computeSinglePassPointHighlights(pos, baseCol, outCol, outBoost, [
+    { cx: 10, cy: 0, cz: 0, rx: 0, ry: 0, rz: 0, sx: 2, sy: 2, sz: 2, color: '#22c55e', selected: false },
+    { cx: 20, cy: 0, cz: 0, rx: 0, ry: 0, rz: 0, sx: 2, sy: 2, sz: 2, color: '#3b82f6', selected: true },
+  ]);
+  assert.equal(res.insideCount, 1);
+  assert.equal(res.selectedCount, 1);
+  assert.deepEqual(Array.from(outBoost), [1, 2, 0]);
+  assert.ok(Math.abs(outCol[6] - 0.4) < 1e-6, 'Outside point preserves base color');
+});
+
+runTest('ui_redesign_dock_clean_front_header_and_single_pass_gpu_fx', () => {
+  // 1. CSS rules guard Appearance scroll & reduce-motion
+  const css = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
+  assert.ok(css.includes('.cvat-objects-appearance-collapse .ant-collapse-content-box'));
+  assert.ok(css.includes('overflow-y: auto'));
+  assert.ok(css.includes('.cvat3dpro-dock'));
+  assert.ok(css.includes('@media (prefers-reduced-motion: reduce)'));
+
+  // 2. keyboard_nudge.js keeps Front header uncrowded
+  const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
+  assert.ok(!nudgeSrc.includes('header.appendChild(wrap)'));
+
+  // 3. point_cloud_fx.js single-pass GPU contract: removes stale coplanar overlays, isolates shared mats, ZERO flicker/VBO thrash
+  class MockAttr {
+    constructor(a, itemSize = 3) {
+      this.array = a;
+      this.itemSize = itemSize;
+      this.count = Math.floor(a.length / itemSize);
+      this.uploads = 0;
+    }
+    set needsUpdate(v) { if (v) this.uploads++; }
+    get needsUpdate() { return false; }
+  }
+  class MockGeo {
+    constructor(uuid, pos, col) {
+      this.uuid = uuid || 'geo_clone';
+      this._attrs = { position: pos, color: col };
+    }
+    getAttribute(k) { return this._attrs[k]; }
+    setAttribute(k, v) { this._attrs[k] = v; }
+    computeBoundingSphere() {}
+  }
+  const makeMat = (initSize) => {
+    let compiles = 0;
+    const mat = {
+      size: initSize,
+      vertexColors: true,
+      color: { getHex: () => 0xffffff, setHex: () => {} },
+      onBeforeCompile: null,
+      customProgramCacheKey: null,
+      set needsUpdate(v) { if (v) compiles++; },
+      get needsUpdate() { return false; },
+      getCompiles: () => compiles,
+      clone: () => makeMat(mat.size),
+    };
+    return mat;
+  };
+
+  const pos1 = new MockAttr(new Float32Array([10, 0, 0, -30, -30, 0]), 3);
+  const col1 = new MockAttr(new Float32Array([0.5, 0.5, 0.5, 0.5, 0.5, 0.5]), 3);
+  const sharedGeo = new MockGeo('shared_frame_0', pos1, col1);
+  // Mirror cvat.edufun.ai: perspective owns matA (0.05), top owns matB (0.5),
+  // AND plugin_1's 300ms interval expects mat.size to stay 0.05 / 0.5 and geo.attributes.color untouched!
+  const perspMat = makeMat(0.05);
+  const topMat = makeMat(0.5);
+
+  const perspCloud = { isPoints: true, name: 'baseCloud', geometry: sharedGeo, material: perspMat };
+  const topCloud = { isPoints: true, name: 'baseCloud', geometry: sharedGeo, material: topMat };
+  const staleOverlay = { isPoints: true, name: 'cvat3dpro_hl_inside' };
+
+  const makeScene = (children) => ({
+    isScene: true,
+    children: [...children],
+    add(x) { this.children.push(x); },
+    remove(x) { this.children = this.children.filter((c) => c !== x); },
+  });
+  const views = {
+    perspective: { scene: makeScene([perspCloud, staleOverlay]), camera: { isCamera: true } },
+    top: { scene: makeScene([topCloud]), camera: { isCamera: true } },
+  };
+  const liveSettings = {
+    pointSizeMultiplier: 4.5,
+    pointBrightness: 0.7,
+    pointShape: 'square',
+    pointColorMode: 'height',
+    highlightBoxPoints: true,
+    rangeRingGroundZOffset: 0,
+  };
+  const pfxSandbox = {
+    window: null,
+    addEventListener: () => {},
+    document: { createElement: () => ({ width: 64, height: 64, getContext: () => null }) },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      getSettings: () => liveSettings,
+      get3DRuntime: () => ({ job: { id: 1 }, frameNumber: 0, canvasInstance: {} }),
+      findCanvas3DViewsAndObjects: () => ({ views }),
+      findPointsObjectsInScene: (sc) => sc.children.filter((x) => x.isPoints && x.name === 'baseCloud'),
+      getCuboidsWithLiveTransforms: () => [
+        { clientID: 1, color: '#3b82f6', isActive: true, isLive: false, points: [10, 0, 0, 0, 0, 0, 2, 2, 2] },
+      ],
+    },
+  };
+  pfxSandbox.window = pfxSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'point_cloud_fx.js'), 'utf8'), pfxSandbox);
+
+  // Pass 1: initializes shader patch ONCE, strips stale overlay, keeps host mat.size & geo.attributes.color untouched!
+  pfxSandbox.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  assert.ok(!views.perspective.scene.children.some((c) => c.name === 'cvat3dpro_hl_inside'), 'Stale coplanar overlay must be removed');
+  assert.equal(perspCloud.material, perspMat, 'Perspective owns its material cleanly');
+  assert.equal(topCloud.material, topMat, 'Ortho keeps its separate host material without redundant clone');
+  assert.equal(perspMat.size, 0.05, 'Host mat.size must NEVER be mutated (prevents plugin_1 300ms strobe)');
+  assert.equal(topMat.size, 0.5, 'Ortho host mat.size must NEVER be mutated');
+  assert.equal(col1.uploads, 0, 'Host geo.attributes.color must NEVER be mutated');
+  assert.equal(perspMat.getCompiles(), 1, 'Shader must compile ONCE');
+
+  // Verify GLSL onBeforeCompile shader patching against cvat.edufun.ai Three.js anchors
+  const makeMockShader = () => ({
+    uniforms: {},
+    vertexShader: '#include <common>\nvoid main() {\ngl_PointSize = size;\n#include <fog_vertex>\n}',
+    fragmentShader: '#include <common>\nvoid main() {\n#include <map_particle_fragment>\n#include <color_fragment>\n}',
+  });
+  const perspShader = makeMockShader();
+  const topShader = makeMockShader();
+  perspMat.onBeforeCompile(perspShader);
+  topMat.onBeforeCompile(topShader);
+  assert.ok(perspShader.vertexShader.includes('attribute vec3 aC3pColor'));
+  assert.ok(perspShader.vertexShader.includes('gl_PointSize *= uPointSizeMul'));
+  assert.ok(perspShader.fragmentShader.includes('diffuseColor.rgb = vC3pColor'));
+  assert.ok(perspShader.fragmentShader.includes('gl_PointCoord'));
+  assert.ok(Math.abs(perspShader.uniforms.uPointSizeMul.value - 4.5) < 1e-5);
+  assert.ok(Math.abs(topShader.uniforms.uPointSizeMul.value - (1 + (4.5 - 1) * 0.35)) < 1e-5);
+
+  const customColorAttr = sharedGeo.getAttribute('aC3pColor');
+  const boostAttr = sharedGeo.getAttribute('aPointBoost');
+  assert.ok(customColorAttr && customColorAttr.count === 2);
+  assert.ok(boostAttr && boostAttr.count === 2);
+  const customUploadsAfterInit = customColorAttr.uploads;
+  const boostUploadsAfterInit = boostAttr.uploads;
+
+  // Pass 2..5: Simulate host plugin_1 300ms check + slider drags -> ZERO recompiles, ZERO buffer uploads, ZERO mat.size conflict!
+  for (let i = 0; i < 4; i++) {
+    // Host plugin_1 300ms assertion: host size untouched!
+    assert.equal(perspMat.size, 0.05);
+    assert.equal(topMat.size, 0.5);
+    liveSettings.pointBrightness = 0.7 + i * 0.35;
+    liveSettings.pointSizeMultiplier = 2.0 + i * 0.8;
+    liveSettings.pointShape = i % 2 === 0 ? 'diamond' : 'circle';
+    pfxSandbox.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  }
+
+  assert.equal(perspMat.getCompiles(), 1, 'Zero shader recompiles when changing size/brightness/shape');
+  assert.equal(col1.uploads, 0, 'Host geo.attributes.color untouched');
+  assert.equal(customColorAttr.uploads, customUploadsAfterInit, 'Zero aC3pColor VBO re-uploads on slider/shape change');
+  assert.equal(boostAttr.uploads, boostUploadsAfterInit, 'Zero aPointBoost VBO re-uploads on slider/shape change');
+  assert.equal(perspShader.uniforms.uPointShape.value, M.POINT_SHAPE_CODES.circle);
+  assert.ok(perspShader.uniforms.uSelGain.value > perspShader.uniforms.uInGain.value);
+  assert.ok(perspShader.uniforms.uInGain.value > perspShader.uniforms.uOutGain.value);
+
+  // 4. ui_panel.js wires select dropdowns, pointShape, pointBrightness, stepper & numeric input + anti-shift CSS
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  assert.ok(panelSrc.includes('pointShape'));
+  assert.ok(panelSrc.includes('pointBrightness'));
+  assert.ok(panelSrc.includes("setAttribute('role', 'tablist')"));
+  assert.ok(panelSrc.includes("setAttribute('role', 'toolbar')"));
+  assert.ok(panelSrc.includes('cvat3dpro-stepper'));
+  assert.ok(panelSrc.includes('cvat3dpro-step-btn'));
+  assert.ok(panelSrc.includes('pt-input'));
+  assert.ok(panelSrc.includes('bri-input'));
+  assert.ok(panelSrc.includes('cvat3dpro-select'));
+  assert.ok(panelSrc.includes('cloud-select'));
+  assert.ok(panelSrc.includes('pt-shape-select'));
+  assert.ok(panelSrc.includes('cuboid-style-select'));
+  assert.ok(panelSrc.includes('proj-mode-select'));
+  assert.ok(css.includes('.cvat3dpro-stepper'));
+  assert.ok(css.includes('.cvat3dpro-step-btn'));
+  assert.ok(css.includes('.cvat3dpro-step-input'));
+  assert.ok(css.includes('.cvat3dpro-select'));
+  assert.ok(css.includes('.cvat3dpro-drawer .cvat3dpro-select option'));
+  assert.ok(css.includes('canvas.cvat3dpro-proj2d-canvas'));
+  assert.ok(css.includes('position: absolute !important'));
+  assert.ok(css.includes('transform: none !important'));
+
+  // 5. sanitizeSettings preserves 2-decimal typed values cleanly
+  const typed = M.sanitizeSettings({ pointSizeMultiplier: 2.25, pointBrightness: 1.35 });
+  assert.strictEqual(typed.pointSizeMultiplier, 2.25);
+  assert.strictEqual(typed.pointBrightness, 1.35);
+});
+
+runTest('projection2d_overlay_never_shifts_cvat_context_images', async () => {
+  const sampleCalibPath = process.env.CVAT3DPRO_SAMPLE_CALIB || '';
+  const makeEl = (tagName = 'div') => {
+    const el = {
+      tagName: tagName.toUpperCase(),
+      className: '',
+      textContent: '',
+      width: 0,
+      height: 0,
+      style: {},
+      dataset: {},
+      children: [],
+      parentElement: null,
+      offsetParent: null,
+      offsetLeft: 0,
+      offsetTop: 999,
+      clientLeft: 0,
+      clientTop: 0,
+      scrollLeft: 0,
+      scrollTop: 0,
+      _rect: { left: 0, top: 0, width: 320, height: 180 },
+      _attrs: {},
+      setAttribute(k, v) { this._attrs[k] = String(v); },
+      addEventListener() {},
+      getBoundingClientRect() { return this._rect; },
+      getContext() {
+        return {
+          clearRect() {}, save() {}, restore() {}, beginPath() {}, closePath() {},
+          moveTo() {}, lineTo() {}, stroke() {}, fill() {}, setLineDash() {},
+          strokeRect() {}, fillRect() {}, fillText() {},
+          measureText(t) { return { width: String(t).length * 7 }; },
+        };
+      },
+      appendChild(ch) {
+        ch.parentElement = this;
+        this.children.push(ch);
+        return ch;
+      },
+      remove() {
+        if (this.parentElement) {
+          this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+          this.parentElement = null;
+        }
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel === '.cvat-context-image-wrapper' && cur.className.split(/\s+/).includes('cvat-context-image-wrapper')) {
+            return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      _matches(sel) {
+        if (sel.includes(',')) {
+          return sel.split(',').some((part) => this._matches(part.trim()));
+        }
+        if (sel.startsWith('.')) {
+          return this.className.split(/\s+/).includes(sel.slice(1));
+        }
+        if (sel === 'canvas:not(.cvat3dpro-proj2d-canvas):not(.cvat-cuboid-projection-overlay)' ||
+            sel === ':scope > canvas:not(.cvat3dpro-proj2d-canvas):not(.cvat-cuboid-projection-overlay)') {
+          const cls = this.className.split(/\s+/);
+          return this.tagName === 'CANVAS' && !cls.includes('cvat3dpro-proj2d-canvas') && !cls.includes('cvat-cuboid-projection-overlay');
+        }
+        if (sel === 'canvas.cvat3dpro-proj2d-canvas') {
+          return this.tagName === 'CANVAS' && this.className.split(/\s+/).includes('cvat3dpro-proj2d-canvas');
+        }
+        if (sel === 'canvas.cvat-cuboid-projection-overlay') {
+          return this.tagName === 'CANVAS' && this.className.split(/\s+/).includes('cvat-cuboid-projection-overlay');
+        }
+        return false;
+      },
+      querySelector(sel) {
+        if (sel.startsWith(':scope > ')) {
+          const sub = sel.slice(':scope > '.length);
+          return this.children.find((ch) => ch._matches(sub)) || null;
+        }
+        const stack = [...this.children];
+        while (stack.length) {
+          const n = stack.shift();
+          if (n._matches(sel)) return n;
+          stack.unshift(...n.children);
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const stack = [...this.children];
+        while (stack.length) {
+          const n = stack.shift();
+          if (n._matches(sel)) out.push(n);
+          stack.unshift(...n.children);
+        }
+        return out;
+      },
+    };
+    return el;
+  };
+
+  const docBody = makeEl('body');
+  docBody._rect = { left: 0, top: 0, width: 1400, height: 900 };
+  const card = makeEl('div');
+  card.className = 'cvat-context-image-wrapper';
+  const header = makeEl('div');
+  header.className = 'cvat-context-image-header';
+  header.textContent = 'CAM_BACK';
+  const origCanvas = makeEl('canvas');
+  origCanvas.width = 1920;
+  origCanvas.height = 1020;
+  origCanvas._rect = { left: 820, top: 100, width: 320, height: 180 };
+  const hostProjCanvas = makeEl('canvas');
+  hostProjCanvas.className = 'cvat-cuboid-projection-overlay';
+  const staleOverlay = makeEl('canvas');
+  staleOverlay.className = 'cvat3dpro-proj2d-canvas';
+
+  card.appendChild(header);
+  card.appendChild(origCanvas);
+  card.appendChild(hostProjCanvas);
+  card.appendChild(staleOverlay);
+  docBody.appendChild(card);
+
+  const rafQueue = [];
+  let memCalib = null;
+  const p2dSandbox = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length; },
+    document: {
+      body: docBody,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createElement: (t) => {
+        const el = makeEl(t);
+        el.offsetParent = docBody;
+        return el;
+      },
+      querySelectorAll: (sel) => docBody.querySelectorAll(sel),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      storageGet: async () => ({ cvat3dpro_calib_store: memCalib }),
+      storageSet: async (obj) => { if ('cvat3dpro_calib_store' in obj) memCalib = obj.cvat3dpro_calib_store; return true; },
+      fetchLocalHttp: async () => ({ ok: false }),
+      get3DRuntime: () => ({ frameFilename: 's01f00.pcd', canvasInstance: {} }),
+      getSettings: () => M.sanitizeSettings({ showDistanceToEgo: true }),
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: true }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [
+        { clientID: 1, label: 'Car', color: '#3b82f6', points: [0, -15, -1, 0, 0, Math.PI * 1.5, 4.4, 1.8, 1.5], occluded: false, isActive: true, isLive: false },
+      ],
+    },
+  };
+  p2dSandbox.window = p2dSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), p2dSandbox);
+
+  const flushRaf = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    while (rafQueue.length) {
+      const cb = rafQueue.shift();
+      await cb();
+    }
+  };
+
+  p2dSandbox.__CVAT3DPRO_PROJ2D__.startProjection2D({});
+  await flushRaf();
+
+  // Subcase A: No calib loaded -> stale cvat3dpro-proj2d-canvas must be removed, 0 overlays left in card
+  assert.strictEqual(card.querySelectorAll('canvas.cvat3dpro-proj2d-canvas').length, 0, 'No unused proj2d canvas allowed when camsMap is null');
+
+  // Subcase B: With calib loaded (VinFast cam01) -> overlay uses position:absolute + transform:none + getBoundingClientRect() bounds & respects host overlay
+  header.textContent = 'cam01.jpg';
+  const rawCalib = sampleCalibPath && fs.existsSync(sampleCalibPath)
+    ? fs.readFileSync(sampleCalibPath, 'utf8')
+    : JSON.stringify({
+        cameras: {
+          cam01: {
+            T: [
+              [1, 0, 0, 0],
+              [0, 0, -1, 0],
+              [0, -1, 0, 0],
+              [0, 0, 0, 1],
+            ],
+            K: [
+              [1000, 0, 960],
+              [0, 1000, 510],
+              [0, 0, 1],
+            ],
+            D: [0, 0, 0, 0, 0],
+            size: [1920, 1020],
+          },
+        },
+      });
+  await p2dSandbox.__CVAT3DPRO_PROJ2D__.importCalibFiles([{ name: 'calib.json', text: async () => rawCalib }]);
+  await flushRaf();
+
+  const overlays = card.querySelectorAll('canvas.cvat3dpro-proj2d-canvas');
+  assert.strictEqual(overlays.length, 1, 'Expected 1 overlay canvas when calib is loaded');
+  const ov = overlays[0];
+  assert.strictEqual(ov.style.position, 'absolute');
+  assert.strictEqual(ov.style.transform, 'none');
+  assert.strictEqual(ov.style.margin, '0');
+  assert.strictEqual(ov.style.left, '820px');
+  assert.strictEqual(ov.style.top, '100px');
+  assert.strictEqual(ov.style.width, '320px');
+  assert.strictEqual(ov.style.height, '180px');
+  assert.strictEqual(header.querySelectorAll('.cvat3dpro-proj-btn').length, 0, 'Skip injecting duplicate proj btn when host projection overlay exists');
+
+  // Subcase C: CVAT Online host disables 2D projection & cleans up stale overlays with 0 bridge fetches
+  const staleBtn = makeEl('button');
+  staleBtn.className = 'cvat3dpro-proj-btn';
+  header.appendChild(staleBtn);
+  let onlineFetchCalls = 0;
+  const onlineP2dSandbox = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length; },
+    document: p2dSandbox.document,
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      ...p2dSandbox.__CVAT3DPRO_BRIDGE__,
+      isCvatOnlineHost: () => true,
+      fetchLocalHttp: async () => { onlineFetchCalls++; return { ok: false }; },
+    },
+  };
+  onlineP2dSandbox.window = onlineP2dSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), onlineP2dSandbox);
+  onlineP2dSandbox.__CVAT3DPRO_PROJ2D__.startProjection2D({});
+  onlineP2dSandbox.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+  await flushRaf();
+  assert.strictEqual(card.querySelectorAll('canvas.cvat3dpro-proj2d-canvas').length, 0, 'CVAT Online must remove 2D projection canvases');
+  assert.strictEqual(card.querySelectorAll('.cvat3dpro-proj-btn').length, 0, 'CVAT Online must remove 2D projection buttons');
+  assert.strictEqual(onlineFetchCalls, 0, 'CVAT Online must not poll local calib bridge');
+
+  // Subcase D: isCvatOnlineHost helper distinguishes cvat.edufun.ai / app.cvat.ai vs localhost / LAN, and UI/main gate 2D tab
+  const checkHost = (hostname) => {
+    const sb = {
+      window: null,
+      addEventListener: () => {},
+      location: { hostname, pathname: '/tasks/1/jobs/1' },
+      document: { title: 'CVAT', querySelector: () => null },
+      __CVAT3DPRO_MATH__: M,
+    };
+    sb.window = sb;
+    vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'cvat_bridge.js'), 'utf8'), sb);
+    return sb.__CVAT3DPRO_BRIDGE__.isCvatOnlineHost();
+  };
+  assert.strictEqual(checkHost('cvat.edufun.ai'), true);
+  assert.strictEqual(checkHost('app.cvat.ai'), true);
+  assert.strictEqual(checkHost('localhost'), false);
+  assert.strictEqual(checkHost('127.0.0.1'), false);
+  assert.strictEqual(checkHost('192.168.1.10'), false);
+
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'main.js'), 'utf8');
+  assert.ok(panelSrc.includes('isCvatOnlineHost') && panelSrc.includes('hideProj2D'));
+  assert.ok(mainSrc.includes('isCvatOnlineHost') && mainSrc.includes('isProj2DEnabled'));
+});
+
+runTest('real_vinfast_calib_projection_and_hit_test', () => {
+  const sampleCalibPath = process.env.CVAT3DPRO_SAMPLE_CALIB || '';
+  if (!sampleCalibPath || !fs.existsSync(sampleCalibPath)) return;
+  const rawCalib = JSON.parse(fs.readFileSync(sampleCalibPath, 'utf8'));
+  const parsed = M.parseRawCalibJson(rawCalib);
+  assert.ok(parsed && parsed.defaultCameras && parsed.defaultCameras.cam01);
+  const cam01 = parsed.defaultCameras.cam01;
+  assert.equal(cam01.size[0], 1920);
+  assert.equal(cam01.size[1], 1020);
+
+  const calls = [];
+  const fakeCtx = {
+    save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+    stroke() {}, fill() {}, setLineDash() {},
+    strokeRect(...a) { calls.push(['strokeRect', ...a]); },
+    fillRect() {},
+    fillText(...a) { calls.push(['fillText', ...a]); },
+    measureText(t) { return { width: t.length * 7 }; },
+  };
+  const hits = M.drawProjectedCuboidsOnCanvas(
+    fakeCtx, 1920, 1020, cam01,
+    [{ clientID: 7, label: 'Car', color: '#3b82f6', points: [0, -15, -1.0, 0, 0, Math.PI * 1.5, 4.4, 1.8, 1.5], occluded: false, isActive: true, isLive: false }],
+    '3d+2d', false, { showDistanceToEgo: true, highlightOutOfRangeM: 50 },
+  );
+  assert.equal(hits.length, 1);
+  assert.ok(calls.some((c) => c[0] === 'fillText' && String(c[1]).includes('15.0m')));
+});
+
+runTest('track_dimension_sync_by_tracking_id', async () => {
+  // 1. computeTrackSizeSyncedPoints preserves z_bottom and detects unchanged within epsilon
+  const orig = [10, 2, -1.0, 0, 0, 0.2, 4.0, 1.8, 1.4]; // z_bottom = -1.7
+  const synced = M.computeTrackSizeSyncedPoints(orig, [4.6, 1.9, 1.8], { preserveBottom: true });
+  assert.strictEqual(synced.changed, true);
+  assert.deepStrictEqual(synced.points.slice(6, 9), [4.6, 1.9, 1.8]);
+  assert.ok(Math.abs((synced.points[2] - synced.points[8] * 0.5) - (-1.7)) < 1e-6, 'z_bottom must stay pinned');
+  const noop = M.computeTrackSizeSyncedPoints([10, 2, -0.8, 0, 0, 0.2, 4.6, 1.9, 1.8], [4.6, 1.9, 1.8]);
+  assert.strictEqual(noop.changed, false);
+
+  // 2. parseTrackSyncInput supports ID-only and explicit "ID L W H"
+  assert.deepStrictEqual(M.parseTrackSyncInput('3'), { clientID: 3, customDims: null });
+  assert.deepStrictEqual(M.parseTrackSyncInput('#3'), { clientID: 3, customDims: null });
+  assert.deepStrictEqual(M.parseTrackSyncInput('3 4.5 1.85 1.55'), { clientID: 3, customDims: [4.5, 1.85, 1.55] });
+  assert.deepStrictEqual(M.parseTrackSyncInput('#12: 4.8x1.9x1.6'), { clientID: 12, customDims: [4.8, 1.9, 1.6] });
+  assert.strictEqual(M.parseTrackSyncInput('abc'), null);
+  assert.strictEqual(M.parseTrackSyncInput('3 4.5'), null);
+
+  // 3. cvat_bridge.js syncTrackDimensionsById updates every keyframe (including outside) via ObjectState.save()
+  const kf0Pts = [5, 0, -1.0, 0, 0, 0, 4.0, 1.8, 1.4];
+  const kf10Pts = [8, 0, -0.85, 0, 0, 0, 4.6, 1.9, 1.7]; // already target dims -> skip save
+  const kf25Pts = [14, 0, -1.1, 0, 0, 0, 3.8, 1.7, 1.2];
+  let saveCalls = 0;
+  const trackByFrame = {
+    0: {
+      clientID: 4, shapeType: 'cuboid', objectType: 'track', lock: false,
+      label: { name: 'Car' }, points: [...kf0Pts], outside: false,
+      keyframes: { first: 0, prev: null, next: 10, last: 25 },
+      async save() { saveCalls++; trackByFrame[0].points = [...this.points]; },
+    },
+    10: {
+      clientID: 4, shapeType: 'cuboid', objectType: 'track', lock: false,
+      label: { name: 'Car' }, points: [...kf10Pts], outside: false,
+      keyframes: { first: 0, prev: 0, next: 25, last: 25 },
+      async save() { saveCalls++; trackByFrame[10].points = [...this.points]; },
+    },
+    25: {
+      clientID: 4, shapeType: 'cuboid', objectType: 'track', lock: false,
+      label: { name: 'Car' }, points: [...kf25Pts], outside: true,
+      keyframes: { first: 0, prev: 10, next: null, last: 25 },
+      async save() { saveCalls++; trackByFrame[25].points = [...this.points]; },
+    },
+  };
+  const shapeObj = {
+    clientID: 9, shapeType: 'cuboid', objectType: 'shape', lock: false,
+    label: { name: 'Car' }, points: [...kf0Pts],
+  };
+
+  let dispatches = 0;
+  const bridgeSandbox = {
+    window: null,
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    postMessage: () => {},
+    localStorage: { getItem: () => null, setItem: () => {} },
+    location: { hostname: 'cvat.edufun.ai', pathname: '/tasks/1/jobs/1' },
+    document: { title: 'CVAT', querySelector: () => null },
+    __CVAT3DPRO_MATH__: M,
+  };
+  bridgeSandbox.window = bridgeSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'cvat_bridge.js'), 'utf8'), bridgeSandbox);
+
+  const mockStore = {
+    getState: () => ({
+      annotation: {
+        job: {
+          instance: {
+            dimension: '3d',
+            annotations: {
+              get: async (frame, allTracks) => {
+                const st = trackByFrame[frame] ? { ...trackByFrame[frame] } : null;
+                return frame === 0 && !allTracks ? [st, shapeObj].filter(Boolean) : [st].filter(Boolean);
+              },
+            },
+            actions: { get: async () => ({ undo: [['Changed points', 0]], redo: [] }) },
+          },
+        },
+        player: { frame: { number: 0, filename: 's01f00.pcd' } },
+        annotations: { states: [trackByFrame[0], shapeObj], activatedStateID: 4 },
+        canvas: { instance: null },
+      },
+    }),
+    dispatch(act) { if (act && act.type === 'FETCH_ANNOTATIONS_SUCCESS') dispatches++; },
+    subscribe: () => () => {},
+  };
+
+  const syncRes = await bridgeSandbox.__CVAT3DPRO_BRIDGE__.syncTrackDimensionsById(mockStore, 4, [4.6, 1.9, 1.7]);
+  assert.strictEqual(syncRes.ok, true);
+  assert.strictEqual(syncRes.totalKeyframes, 3);
+  assert.strictEqual(syncRes.updatedKeyframes, 2, 'Frame 10 already matched so only frames 0 and 25 are saved');
+  assert.strictEqual(saveCalls, 2);
+  assert.strictEqual(dispatches, 1);
+  assert.deepStrictEqual(trackByFrame[0].points.slice(6, 9), [4.6, 1.9, 1.7]);
+  assert.deepStrictEqual(trackByFrame[25].points.slice(6, 9), [4.6, 1.9, 1.7]);
+  assert.ok(Math.abs((trackByFrame[0].points[2] - 0.85) - (-1.7)) < 1e-6);
+  assert.ok(Math.abs((trackByFrame[25].points[2] - 0.85) - (-1.7)) < 1e-6);
+
+  const shapeErr = await bridgeSandbox.__CVAT3DPRO_BRIDGE__.syncTrackDimensionsById(mockStore, 9, [4.6, 1.9, 1.7]);
+  assert.deepStrictEqual({ ...shapeErr }, { ok: false, reason: 'not_track', clientID: 9 });
+
+  // 4. Dock button & shortcut S wiring check
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
+  assert.ok(panelSrc.includes('syncTrackDimensions') && panelSrc.includes('🔗 Track'));
+  assert.ok(nudgeSrc.includes("event.code === 'KeyS'") && nudgeSrc.includes('syncTrackDimensions'));
+});
+
+runTest('prior_shortcut_and_dock_isolation', async () => {
+  // 1. Expanded resolveClassKey covers all requested + real-world classes
+  assert.strictEqual(M.resolveClassKey('Car'), 'car');
+  assert.strictEqual(M.resolveClassKey('Truck'), 'truck');
+  assert.strictEqual(M.resolveClassKey('Bus'), 'bus');
+  assert.strictEqual(M.resolveClassKey('Pedestrian'), 'pedestrian');
+  assert.strictEqual(M.resolveClassKey('Cyclist'), 'bicycle');
+  assert.strictEqual(M.resolveClassKey('Pickup'), 'pickup');
+  assert.strictEqual(M.resolveClassKey('Bán tải'), 'pickup');
+  assert.strictEqual(M.resolveClassKey('Construction'), 'truck');
+  assert.strictEqual(M.resolveClassKey('Rider'), 'bicycle');
+
+  const priorRes = M.computePriorSizedBox([5, 0, -1, 0, 0, 0, 2, 1, 1], 'Cyclist', { snapGround: true, groundZ: -1.7 });
+  assert.strictEqual(priorRes.changed, true);
+  assert.deepStrictEqual(priorRes.points.slice(6, 9), [1.75, 0.75, 1.55]);
+
+  // 2. ui_panel.js wires Prior shortcut 'W' + stops mouse/pointer bubbling & keyboard_nudge.js handles KeyW
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
+  assert.ok(panelSrc.includes("'📐 Prior'") && panelSrc.includes("'W'") && panelSrc.includes("'mousedown'") && panelSrc.includes("'pointerdown'"));
+  assert.ok(nudgeSrc.includes("event.code === 'KeyW'") && nudgeSrc.includes('applyPriorSize'));
+
+  // 3. cvat_bridge.js updateCuboidsPointsBatch saves multiple cuboids & refreshes Redux once
+  let saveCount = 0;
+  let fetchDispatches = 0;
+  const b1 = { clientID: 1, points: [0, 0, 0, 0, 0, 0, 1, 1, 1], async save() { saveCount++; } };
+  const b2 = { clientID: 2, points: [5, 0, 0, 0, 0, 0, 1, 1, 1], async save() { saveCount++; } };
+  const sandbox = {
+    window: null,
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    postMessage: () => {},
+    localStorage: { getItem: () => null, setItem: () => {} },
+    location: { hostname: 'cvat.edufun.ai', pathname: '/tasks/1/jobs/1' },
+    document: { title: 'CVAT', querySelector: () => null },
+    __CVAT3DPRO_MATH__: M,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'cvat_bridge.js'), 'utf8'), sandbox);
+  const store = {
+    getState: () => ({
+      annotation: {
+        job: {
+          instance: {
+            dimension: '3d',
+            annotations: { get: async () => [b1, b2] },
+            actions: { get: async () => ({ undo: [], redo: [] }) },
+          },
+        },
+        player: { frame: { number: 0, filename: 's01f00.pcd' } },
+        annotations: { states: [b1, b2], activatedStateID: 1 },
+        canvas: { instance: null },
+      },
+    }),
+    dispatch(act) { if (act && act.type === 'FETCH_ANNOTATIONS_SUCCESS') fetchDispatches++; },
+    subscribe: () => () => {},
+  };
+  const nSaved = await sandbox.__CVAT3DPRO_BRIDGE__.updateCuboidsPointsBatch(store, [
+    { stateObj: b1, nextPoints: [0, 0, -0.9, 0, 0, 0, 4.5, 1.9, 1.55] },
+    { stateObj: b2, nextPoints: [5, 0, -0.9, 0, 0, 0, 7.5, 2.5, 3.1] },
+  ]);
+  assert.strictEqual(nSaved, 2);
+  assert.strictEqual(saveCount, 2);
+  assert.strictEqual(fetchDispatches, 1);
+});
+
+runTest('lowest_point_ground_surface_and_mesh', () => {
+  // 1. Sloped road terrain z(x, y) = -1.70 + 0.04*x - 0.02*y covering [-30, 30]
+  const pts = [];
+  for (let x = -30; x <= 30; x += 1.5) {
+    for (let y = -30; y <= 30; y += 1.5) {
+      // Leave occluded ground footprints under the bumper car (-8,-6) and low bump (6,-8)
+      if (x >= -10 && x <= -6 && y >= -7 && y <= -5) continue;
+      if (x >= 5.2 && x <= 6.8 && y >= -8.8 && y <= -7.2) continue;
+      pts.push(x, y, -1.70 + 0.04 * x - 0.02 * y);
+    }
+  }
+  // Occluded parked car at (-8, -6) with low bumper/undercarriage at z_road + 0.16m & car body above
+  for (let bx = -9.5; bx <= -6.5; bx += 0.5) {
+    for (let by = -6.8; by <= -5.2; by += 0.4) {
+      const zRoad = -1.70 + 0.04 * bx - 0.02 * by;
+      pts.push(bx, by, zRoad + 0.16);
+      pts.push(bx, by, zRoad + 0.48);
+      pts.push(bx, by, zRoad + 1.15);
+    }
+  }
+  // Standalone low obstacle/bump at (6, -8) at z_road + 0.18m (no tall roof above)
+  for (let ox = 5.4; ox <= 6.6; ox += 0.4) {
+    for (let oy = -8.6; oy <= -7.4; oy += 0.4) {
+      const zRoad = -1.70 + 0.04 * ox - 0.02 * oy;
+      pts.push(ox, oy, zRoad + 0.18);
+    }
+  }
+  // Parked car at (10, 0) (roof at +0.10m must NOT pull surface up; z_road(10,0) = -1.30)
+  for (let cx = 8.0; cx <= 12.0; cx += 0.5) {
+    for (let cy = -0.9; cy <= 0.9; cy += 0.45) {
+      pts.push(cx, cy, 0.10);
+      pts.push(cx, cy, -0.45);
+    }
+  }
+  // Ghost multipath reflection below road at (5, 5, -5.0) must NOT drag terrain down
+  pts.push(5, 5, -5.0);
+  // Ego vehicle roof points inside r < 2.2m at z = -0.35 must NOT lift center of ground
+  for (let ex = -1.5; ex <= 1.5; ex += 0.5) {
+    for (let ey = -1.5; ey <= 1.5; ey += 0.5) {
+      pts.push(ex, ey, -0.35);
+    }
+  }
+  // Towering building/tree walls at x = +/-22m (z = -0.2 .. +3.5) must NOT pull plane[2] upward
+  for (let wy = -25; wy <= 25; wy += 1.5) {
+    for (let wz = -0.2; wz <= 3.5; wz += 0.6) {
+      pts.push(-22, wy, wz);
+      pts.push(22, wy, wz);
+    }
+  }
+
+  const posArr = new Float32Array(pts);
+  const surf = M.buildGroundSurfaceModel(posArr);
+  assert.strictEqual(surf.ok, true);
+  assert.strictEqual(surf.cellSize, 1.0, `Expected high-density default cellSize 1.0m, got ${surf.cellSize}`);
+  assert.ok(surf.cols >= 120 && surf.rows >= 120, `Expected high-density >=120x120 grid, got ${surf.cols}x${surf.rows}`);
+
+  const sSan = M.sanitizeSettings({ groundPlaneColor: '#F59E0B', groundPlaneOpacity: 0.9, showGroundGrid: false, groundGridDensity: 3.5 });
+  assert.strictEqual(sSan.groundPlaneColor, '#f59e0b');
+  assert.strictEqual(sSan.groundPlaneOpacity, 0.9);
+  assert.strictEqual(sSan.showGroundGrid, false);
+  assert.strictEqual(sSan.groundGridDensity, 3.5);
+  const sInvalidCol = M.sanitizeSettings({ groundPlaneColor: 'not-a-hex', groundPlaneOpacity: 1.5, groundGridDensity: 0.05 });
+  assert.strictEqual(sInvalidCol.groundPlaneColor, '#22d3ee');
+  assert.strictEqual(sInvalidCol.groundPlaneOpacity, 0.95);
+  assert.strictEqual(sInvalidCol.groundGridDensity, 0.25);
+  assert.strictEqual(M.sanitizeSettings({ groundGridDensity: 10 }).groundGridDensity, 4.0);
+  const cParsed = M.parseHexColorRgb('#f59e0b');
+  assert.strictEqual(cParsed.r, 245);
+  assert.strictEqual(cParsed.g, 158);
+  assert.strictEqual(cParsed.b, 11);
+
+  const zOrigin = M.sampleGroundSurfaceZ(surf, 0, 0);
+  const zCar = M.sampleGroundSurfaceZ(surf, 10, 0);
+  const zSlope = M.sampleGroundSurfaceZ(surf, -15, 10); // -1.70 - 0.60 - 0.20 = -2.50
+  const zGhost = M.sampleGroundSurfaceZ(surf, 5, 5);   // -1.70 + 0.20 - 0.10 = -1.60
+  assert.ok(Math.abs(zOrigin - (-1.70)) < 0.08, `Ego roof must not pull origin ground up, got ${zOrigin}`);
+  assert.ok(Math.abs(zCar - (-1.30)) < 0.10, `Expected ground under parked car ~ -1.30, got ${zCar}`);
+  assert.ok(Math.abs(zSlope - (-2.50)) < 0.12, `Expected sloped ground at (-15,10) ~ -2.50, got ${zSlope}`);
+  assert.ok(Math.abs(zGhost - (-1.60)) < 0.10, `Expected ground near ghost noise ~ -1.60, got ${zGhost}`);
+  const zBumperCar = M.sampleGroundSurfaceZ(surf, -8, -6); // -1.70 - 0.32 + 0.12 = -1.90
+  const zLowBump = M.sampleGroundSurfaceZ(surf, 6, -8);    // -1.70 + 0.24 + 0.16 = -1.30
+  assert.ok(Math.abs(zBumperCar - (-1.90)) < 0.06, `Car bumper/chassis must not pull ground up, got ${zBumperCar}`);
+  assert.ok(Math.abs(zLowBump - (-1.30)) < 0.06, `Standalone low obstacle bump must not pull ground up, got ${zLowBump}`);
+  assert.ok(surf.plane[2] < -1.50 && surf.plane[2] > -1.90, `Building walls must not lift global plane[2], got ${surf.plane[2]}`);
+
+  const localEst = M.estimateLocalGroundZForCuboid(posArr, [10, 0, -0.5, 0, 0, 0, 4.5, 1.9, 1.5], -1.70);
+  assert.ok(Math.abs(localEst - (-1.30)) < 0.10, `Expected local estimate ~ -1.30, got ${localEst}`);
+
+  const meshData = M.buildGroundSurfaceMeshData(surf);
+  assert.ok(meshData.positions.length > 0 && meshData.positions.length === meshData.colors.length);
+  assert.strictEqual(meshData.positions.length % 9, 0);
+  assert.strictEqual(meshData.alphas.length, meshData.positions.length / 3);
+  let maxMeshR = 0;
+  let hasOuterOpaque = false;
+  for (let v = 0; v < meshData.alphas.length; v++) {
+    const vx = meshData.positions[v * 3];
+    const vy = meshData.positions[v * 3 + 1];
+    const vz = meshData.positions[v * 3 + 2];
+    const r = Math.hypot(vx, vy);
+    if (r > maxMeshR) maxMeshR = r;
+    if (r >= 50 && r <= 60 && meshData.alphas[v] > 0) hasOuterOpaque = true;
+    assert.ok(vz < 0.5, `Ground mesh vertex Z=${vz} must stay below +0.5m overhead`);
+  }
+  assert.ok(maxMeshR >= 60.0, `Expected ground mesh radius >= 60m, got ${maxMeshR}`);
+  assert.ok(hasOuterOpaque, 'Ground mesh must stay visible between 50m and 60m');
+
+  // Optional real-scan regression check when CVAT3DPRO_SAMPLE_LIDAR is provided
+  const realSeq2Path = process.env.CVAT3DPRO_SAMPLE_LIDAR || '';
+  if (realSeq2Path && fs.existsSync(realSeq2Path)) {
+    const buf = fs.readFileSync(realSeq2Path);
+    const floats = new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4);
+    const rn = Math.floor(floats.length / 4);
+    const rPos = new Float32Array(rn * 3);
+    for (let i = 0; i < rn; i++) {
+      rPos[i * 3] = floats[i * 4];
+      rPos[i * 3 + 1] = floats[i * 4 + 1];
+      rPos[i * 3 + 2] = floats[i * 4 + 2];
+    }
+    const rSurf = M.buildGroundSurfaceModel(rPos);
+    assert.strictEqual(rSurf.ok, true);
+    assert.ok(rSurf.plane[2] < -1.50, `sequence_02 plane[2] must stay on road (~-1.77), got ${rSurf.plane[2]}`);
+    const zCheck = M.sampleGroundSurfaceZ(rSurf, 0, -10);
+    assert.ok(Math.abs(zCheck - (-1.859)) < 0.05, `sequence_02 at (0,-10) expected ~ -1.859, got ${zCheck}`);
+    const rMesh = M.buildGroundSurfaceMeshData(rSurf);
+    let realMaxR = 0;
+    for (let v = 0; v < rMesh.alphas.length; v++) {
+      const r = Math.hypot(rMesh.positions[v * 3], rMesh.positions[v * 3 + 1]);
+      if (r > realMaxR) realMaxR = r;
+      assert.ok(rMesh.positions[v * 3 + 2] < 0.5, `Real scan vertex Z=${rMesh.positions[v * 3 + 2]} must not float overhead`);
+    }
+    assert.ok(realMaxR >= 60.0, `Expected real-scan mesh radius >= 60m, got ${realMaxR}`);
+
+    const gaps = [];
+    for (let i = 0; i < rn; i++) {
+      const x = rPos[i * 3];
+      const y = rPos[i * 3 + 1];
+      const z = rPos[i * 3 + 2];
+      const r = Math.hypot(x, y);
+      if (r < 3 || r > 25) continue;
+      const sz = M.sampleGroundSurfaceZ(rSurf, x, y);
+      if (Math.abs(z - sz) <= 0.25) {
+        gaps.push(sz - z);
+      }
+    }
+    gaps.sort((a, b) => a - b);
+    const medianGap = gaps[Math.floor(gaps.length * 0.5)];
+    assert.ok(Math.abs(medianGap) < 0.015, `Expected real-scan median vertical gap < 1.5cm, got ${(medianGap * 100).toFixed(2)}cm`);
+
+    let seq2OppositeSpikes10 = 0;
+    const { cols: sCols, rows: sRows, gridZ: sGridZ, validMask: sValid, minX: sMinX, minY: sMinY, cellSize: sCell, plane: sPlane } = rSurf;
+    const sRes = (gx, gy) => {
+      const cx = sMinX + (gx + 0.5) * sCell;
+      const cy = sMinY + (gy + 0.5) * sCell;
+      return sGridZ[gy * sCols + gx] - (sPlane[0] * cx + sPlane[1] * cy + sPlane[2]);
+    };
+    const axesCheck = [[1, 0], [0, 1], [1, 1], [1, -1]];
+    for (let gy = 4; gy < sRows - 4; gy++) {
+      for (let gx = 4; gx < sCols - 4; gx++) {
+        const idx = gy * sCols + gx;
+        if (!sValid[idx]) continue;
+        const cx = sMinX + (gx + 0.5) * sCell;
+        const cy = sMinY + (gy + 0.5) * sCell;
+        if (cx * cx + cy * cy > 1600) continue;
+        const r0 = sRes(gx, gy);
+        for (const [dx, dy] of axesCheck) {
+          let kN = 0; let rN = 0; let kP = 0; let rP = 0;
+          for (let k = 1; k <= 4; k++) {
+            const nx = gx - dx * k; const ny = gy - dy * k;
+            if (sValid[ny * sCols + nx]) { kN = k; rN = sRes(nx, ny); break; }
+          }
+          for (let k = 1; k <= 4; k++) {
+            const nx = gx + dx * k; const ny = gy + dy * k;
+            if (sValid[ny * sCols + nx]) { kP = k; rP = sRes(nx, ny); break; }
+          }
+          if (kN > 0 && kP > 0) {
+            const interpR = (kP * rN + kN * rP) / (kN + kP);
+            if (r0 > rN + 0.08 && r0 > rP + 0.08 && (r0 - interpR) > 0.10) {
+              seq2OppositeSpikes10++;
+              break;
+            }
+          }
+        }
+      }
+    }
+    assert.strictEqual(seq2OppositeSpikes10, 0, `Expected 0 opposite-axis upward spikes > 10cm on sequence_02, got ${seq2OppositeSpikes10}`);
+  }
+
+  // 2. point_cloud_fx.js mounts non-raycast translucent ground mesh when showGroundPlane=true and removes when false
+  class MockAttr {
+    constructor(a, itemSize = 3) {
+      this.array = a;
+      this.itemSize = itemSize;
+      this.count = Math.floor(a.length / itemSize);
+    }
+  }
+  class MockGeo {
+    constructor(pos, col) {
+      this._attrs = {};
+      if (pos) this._attrs.position = pos;
+      if (col) this._attrs.color = col;
+    }
+    getAttribute(k) { return this._attrs[k]; }
+    setAttribute(k, v) { this._attrs[k] = v; }
+    computeBoundingSphere() {}
+    dispose() {}
+  }
+  class MockMat {
+    constructor(opts = {}) { Object.assign(this, opts); this.size = opts.size; }
+    dispose() {}
+  }
+  class MockMesh {
+    constructor(geometry, material) {
+      this.geometry = geometry;
+      this.material = material;
+      this.position = { x: 0, y: 0, z: 0 };
+      this.userData = {};
+    }
+  }
+
+  const sharedGeo = new MockGeo(new MockAttr(posArr, 3), new MockAttr(new Float32Array(posArr.length).fill(0.5), 3));
+  const cloudMat = new MockMat({ size: 0.05 });
+  const perspCloud = { isPoints: true, name: 'baseCloud', geometry: sharedGeo, material: cloudMat };
+  const perspScene = {
+    isScene: true,
+    children: [perspCloud],
+    add(x) { this.children.push(x); },
+    remove(x) { this.children = this.children.filter((c) => c !== x); },
+  };
+  const liveSettings = {
+    showGroundPlane: true,
+    groundPlaneOpacity: 0.32,
+    groundPlaneColor: '#22d3ee',
+    showGroundGrid: true,
+    groundGridDensity: 2.0,
+    rangeRingGroundZOffset: 0.05,
+    pointSizeMultiplier: 1.0,
+    pointBrightness: 1.0,
+    pointShape: 'square',
+    pointColorMode: 'original',
+    highlightBoxPoints: false,
+  };
+  const sandbox = {
+    window: null,
+    addEventListener: () => {},
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      getSettings: () => liveSettings,
+      get3DRuntime: () => ({ job: { id: 1 }, frameNumber: 0, canvasInstance: {} }),
+      findCanvas3DViewsAndObjects: () => ({
+        views: { perspective: { scene: perspScene, camera: { isCamera: true } } },
+        cube: { perspective: new MockMesh(new MockGeo(), new MockMat()) },
+      }),
+      findPointsObjectsInScene: (sc) => sc.children.filter((x) => x.isPoints && x.name === 'baseCloud'),
+      getCuboidsWithLiveTransforms: () => [],
+    },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'point_cloud_fx.js'), 'utf8'), sandbox);
+
+  sandbox.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  const groundMesh = perspScene.children.find((c) => c && c.name === 'cvat3dpro_ground_mesh');
+  assert.ok(groundMesh, 'Translucent ground mesh must be added when showGroundPlane=true');
+  assert.strictEqual(groundMesh.renderOrder, -1);
+  assert.strictEqual(groundMesh.material.transparent, true);
+  assert.strictEqual(groundMesh.material.depthWrite, false);
+  assert.strictEqual(groundMesh.material.side, 2);
+  assert.ok(Math.abs(groundMesh.position.z - 0.05) < 1e-6);
+  assert.strictEqual(groundMesh.raycast(), undefined);
+  assert.strictEqual(cloudMat.size, 0.05, 'Host point size must remain untouched');
+
+  const mockShader = {
+    uniforms: {},
+    vertexShader: '#include <common>\n#include <begin_vertex>\n}',
+    fragmentShader: '#include <common>\n#include <color_fragment>\n}',
+  };
+  groundMesh.material.onBeforeCompile(mockShader);
+  assert.ok(mockShader.fragmentShader.includes('uGroundGridOn') && mockShader.fragmentShader.includes('uGroundGridDensity') && mockShader.fragmentShader.includes('gDens * 0.25') && mockShader.fragmentShader.includes('gDens * 0.05'), 'Shader must render dynamic multi-tier grid controlled by uGroundGridOn/Density');
+  assert.ok(mockShader.fragmentShader.includes('uGroundR') && mockShader.fragmentShader.includes('uGroundG') && mockShader.fragmentShader.includes('uGroundB') && mockShader.fragmentShader.includes('uGroundOpacity'));
+
+  liveSettings.groundPlaneColor = '#f59e0b';
+  liveSettings.groundPlaneOpacity = 0.78;
+  liveSettings.showGroundGrid = false;
+  liveSettings.groundGridDensity = 3.5;
+  sandbox.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  const groundMeshAfter = perspScene.children.find((c) => c && c.name === 'cvat3dpro_ground_mesh');
+  assert.strictEqual(groundMeshAfter, groundMesh, 'Changing color/opacity/grid must reuse existing groundMesh in-place');
+  assert.strictEqual(mockShader.uniforms.uGroundOpacity.value, 0.78);
+  assert.strictEqual(mockShader.uniforms.uGroundGridOn.value, 0);
+  assert.strictEqual(mockShader.uniforms.uGroundGridDensity.value, 3.5);
+  assert.ok(Math.abs(mockShader.uniforms.uGroundR.value - 245 / 255) < 1e-6);
+  assert.ok(Math.abs(mockShader.uniforms.uGroundG.value - 158 / 255) < 1e-6);
+  assert.ok(Math.abs(mockShader.uniforms.uGroundB.value - 11 / 255) < 1e-6);
+  assert.strictEqual(cloudMat.size, 0.05, 'Host point size must remain untouched after color/opacity/grid update');
+
+  liveSettings.showGroundPlane = false;
+  sandbox.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  assert.strictEqual(perspScene.children.some((c) => c && c.name === 'cvat3dpro_ground_mesh'), false, 'Ground mesh must be removed when disabled');
+
+  // 3. UI & keyboard Z shortcut wiring
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
+  assert.ok(panelSrc.includes('🌐 Nền') && panelSrc.includes('showGroundPlane') && panelSrc.includes('groundPlaneOpacity'));
+  assert.ok(panelSrc.includes('ground-color-input') && panelSrc.includes('cvat3dpro-swatch') && panelSrc.includes('groundPlaneColor') && panelSrc.includes('max: 0.95'));
+  assert.ok(panelSrc.includes('ground-grid-toggle') && panelSrc.includes('showGroundGrid') && panelSrc.includes('groundGridDensity') && panelSrc.includes('ground-dens-slider') && panelSrc.includes('ground-dens-input'));
+  assert.ok(nudgeSrc.includes("event.code === 'KeyZ'") && nudgeSrc.includes('showGroundPlane'));
+});
+
+runTest('sunken_cuboid_ground_penetration_detection', () => {
+  const sDef = M.sanitizeSettings({});
+  assert.strictEqual(sDef.highlightSunkenBoxes, true);
+  assert.strictEqual(M.sanitizeSettings({ highlightSunkenBoxes: false }).highlightSunkenBoxes, false);
+
+  // Level road z = -1.70 for uniform 4-corner sink checks (Cases 1, 2, 3, 5)
+  const flatPts = [];
+  for (let x = -24; x <= 24; x += 1.0) {
+    for (let y = -24; y <= 24; y += 1.0) {
+      flatPts.push(x, y, -1.70);
+    }
+  }
+  const flatSurf = M.buildGroundSurfaceModel(new Float32Array(flatPts));
+  assert.strictEqual(flatSurf.ok, true);
+
+  // z_road = -1.70. Cuboid height = 1.60 => half-height = 0.80.
+  // Case 1: Within 3 cm tolerance (-2 cm) -> NOT sunken
+  const penFlush = M.computeCuboidGroundPenetration([5, 0, -1.70 - 0.02 + 0.80, 0, 0, 0, 4.4, 1.8, 1.6], flatSurf, -1.70, 0, 0.03);
+  assert.strictEqual(penFlush.isSunken, false);
+  assert.strictEqual(penFlush.severity, 'none');
+  assert.strictEqual(penFlush.sunkenSegments.length, 0);
+
+  // Case 2: Mildly sunken (-8 cm) -> warn severity, 4 side cut waterlines, 8 buried edges, 5 clipped polys
+  const penWarn = M.computeCuboidGroundPenetration([5, 0, -1.70 - 0.08 + 0.80, 0, 0, 0, 4.4, 1.8, 1.6], flatSurf, -1.70, 0, 0.03);
+  assert.strictEqual(penWarn.isSunken, true);
+  assert.strictEqual(penWarn.severity, 'warn');
+  assert.ok(Math.abs(penWarn.maxSunkM - 0.08) < 0.02, `Expected ~0.08m sink, got ${penWarn.maxSunkM}`);
+  assert.strictEqual(penWarn.cutSegments.length, 4);
+  assert.strictEqual(penWarn.sunkenSegments.length, 8);
+  assert.strictEqual(penWarn.sunkenPolys.length, 5);
+
+  // Case 3: Deeply sunken (-22 cm) -> deep severity
+  const penDeep = M.computeCuboidGroundPenetration([5, 0, -1.70 - 0.22 + 0.80, 0, 0, 0, 4.4, 1.8, 1.6], flatSurf, -1.70, 0, 0.03);
+  assert.strictEqual(penDeep.isSunken, true);
+  assert.strictEqual(penDeep.severity, 'deep');
+  assert.ok(Math.abs(penDeep.maxSunkM - 0.22) < 0.02, `Expected ~0.22m sink, got ${penDeep.maxSunkM}`);
+
+  // Case 4: Single-end sloped-road dip (+X uphill end sinks ~12cm while -X downhill floats)
+  const slopePts = [];
+  for (let x = -24; x <= 24; x += 1.0) {
+    for (let y = -24; y <= 24; y += 1.0) {
+      slopePts.push(x, y, -1.70 + 0.04 * x - 0.02 * y);
+    }
+  }
+  const slopeSurf = M.buildGroundSurfaceModel(new Float32Array(slopePts));
+  assert.strictEqual(slopeSurf.ok, true);
+  const penSlopeDip = M.computeCuboidGroundPenetration([0, 0, -1.70 + 0.80, 0, 0, 0, 6.0, 1.8, 1.6], slopeSurf, -1.70, 0, 0.03);
+  assert.strictEqual(penSlopeDip.isSunken, true);
+  assert.strictEqual(penSlopeDip.sunkenCornerCount, 2);
+  assert.ok(penSlopeDip.cutSegments.length >= 2);
+  assert.ok(penSlopeDip.sunkenPolys.length >= 3);
+
+  // Case 5: zOffset sync (+0.15m raised ground shifts flush bottom into deep sink)
+  const penZOff = M.computeCuboidGroundPenetration([5, 0, -1.70 + 0.80, 0, 0, 0, 4.4, 1.8, 1.6], flatSurf, -1.70, 0.15, 0.03);
+  assert.strictEqual(penZOff.isSunken, true);
+  assert.strictEqual(penZOff.severity, 'deep');
+  assert.ok(Math.abs(penZOff.maxSunkM - 0.15) < 0.02);
+
+  // Case 6: Wiring in ui_panel.js & overlay3d_hud.js
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const hudSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'overlay3d_hud.js'), 'utf8');
+  assert.ok(panelSrc.includes('Báo lún đất') && panelSrc.includes('highlightSunkenBoxes'));
+  assert.ok(hudSrc.includes('computeCuboidGroundPenetration') && hudSrc.includes('drawSunkenCuboidsOverlay'));
+});
+
+runTest('unified_ground_snap_fit_qa_sync', () => {
+  // 4% sloped road with +0.12m zOffset
+  const pts = [];
+  for (let x = -20; x <= 20; x += 1.0) {
+    for (let y = -20; y <= 20; y += 1.0) {
+      pts.push(x, y, -1.70 + 0.04 * x - 0.015 * y);
+    }
+  }
+  // Vehicle point cluster around (8, 2) sitting above surface + 0.12m zOffset
+  const roadZ82 = -1.70 + 0.04 * 8 - 0.015 * 2 + 0.12;
+  for (let vx = 6.2; vx <= 9.8; vx += 0.45) {
+    for (let vy = 1.2; vy <= 2.8; vy += 0.4) {
+      for (let vz = roadZ82 + 0.25; vz <= roadZ82 + 1.45; vz += 0.4) {
+        pts.push(vx, vy, vz);
+      }
+    }
+  }
+  const posArr = new Float32Array(pts);
+  const surf = M.buildGroundSurfaceModel(posArr);
+  assert.strictEqual(surf.ok, true);
+
+  // 1. Sunken box snaps flush onto visible fake ground surface -> clears Báo lún đất (isSunken === false)
+  const sunkenCar = [8, 2, roadZ82 - 0.18 + 0.78, 0, 0, 0, 4.4, 1.8, 1.56];
+  assert.strictEqual(M.computeCuboidGroundPenetration(sunkenCar, surf, -1.70, 0.12, 0.03).isSunken, true);
+  const snapped = M.computeGroundSnappedPointsOnSurface(sunkenCar, surf, -1.70, 0.12, { avoidSink: true });
+  assert.strictEqual(M.computeCuboidGroundPenetration(snapped.points, surf, -1.70, 0.12, 0.03).isSunken, false);
+
+  // 2. computeTightFitBox with groundZOffset snaps via surface & clears Báo lún đất
+  const oversized = [8, 2, roadZ82 + 0.8, 0, 0, 0, 5.2, 2.3, 2.2];
+  const fit = M.computeTightFitBox(posArr, oversized, { labelName: 'Car', fallbackGroundZ: -1.70, groundZOffset: 0.12, autoGround: true });
+  assert.strictEqual(fit.ok, true);
+  assert.strictEqual(M.computeCuboidGroundPenetration(fit.points, surf, -1.70, 0.12, 0.03).isSunken, false);
+
+  // 3. scanFrameQualityIssues with groundZOffset flags sunken box as SUNK and clears SUNK immediately after snap
+  const sunk10 = [8, 2, roadZ82 - 0.10 + 0.78, 0, 0, 0, 4.4, 1.8, 1.56];
+  const issuesBefore = M.scanFrameQualityIssues(
+    [{ clientID: 11, label: 'Car', points: sunk10 }],
+    posArr,
+    -1.70,
+    50,
+    { groundZOffset: 0.12 },
+  );
+  assert.ok(issuesBefore.some((x) => x.tag === 'SUNK'), 'Expected QA to flag -10cm sunken box under zOffset');
+  const issuesAfter = M.scanFrameQualityIssues(
+    [{ clientID: 11, label: 'Car', points: snapped.points }],
+    posArr,
+    -1.70,
+    50,
+    { groundZOffset: 0.12 },
+  );
+  assert.strictEqual(issuesAfter.some((x) => x.tag === 'SUNK'), false, 'Expected QA SUNK to clear after surface snap');
+});
+
+runTest('ortho_axis_gizmo_math_and_module', () => {
+  assert.strictEqual(M.sanitizeSettings({}).showAxisGizmo, true);
+  assert.strictEqual(M.sanitizeSettings({ showAxisGizmo: false }).showAxisGizmo, false);
+
+  // Identity projection mapping [-10..10] onto 200x200 => 10 px/m
+  const projMat = [0.1, 0, 0, 0,  0, 0.1, 0, 0,  0, 0, -0.02, 0,  0, 0, 0, 1];
+  const topView = [1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1];     // screen +x=world +X, screen +y=world -Y
+  const sideView = [1, 0, 0, 0,  0, 0, -1, 0,  0, 1, 0, 0,  0, 0, 0, 1];    // screen +x=world +X, screen +y=world +Z
+  const frontView = [0, 0, -1, 0,  1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 0, 1];   // screen +x=world +Y, screen +y=world +Z
+
+  const box = [0, 0, 0, 0, 0, 0, 4.4, 1.8, 1.6];
+  const topH = M.computeOrthoAxisHandles(box, topView, projMat, 200, 200);
+  const sideH = M.computeOrthoAxisHandles(box, sideView, projMat, 200, 200);
+  const frontH = M.computeOrthoAxisHandles(box, frontView, projMat, 200, 200);
+  assert.ok(topH && sideH && frontH);
+  assert.deepStrictEqual(topH.handles.map((h) => h.key).sort(), ['x', 'y']);
+  assert.deepStrictEqual(sideH.handles.map((h) => h.key).sort(), ['x', 'z']);
+  assert.deepStrictEqual(frontH.handles.map((h) => h.key).sort(), ['y', 'z']);
+  for (const h of [...topH.handles, ...sideH.handles, ...frontH.handles]) {
+    assert.ok(h.pxPerMeter > 8, `Expected ~10 px/m, got ${h.pxPerMeter}`);
+    assert.ok(Math.abs(Math.hypot(h.ux, h.uy) - 1.0) < 1e-6);
+    assert.ok(Number.isFinite(h.edgeX) && Number.isFinite(h.edgeY));
+  }
+  for (const h of topH.handles) {
+    assert.ok(Math.hypot(h.tipX - topH.originX, h.tipY - topH.originY) > h.edgeDistPx + 8, 'Top handles must sit strictly outside edges');
+  }
+  const sideZ = sideH.handles.find((h) => h.key === 'z');
+  const frontZ = frontH.handles.find((h) => h.key === 'z');
+  assert.ok(sideZ && sideZ.uy < -0.9 && sideZ.tipY > sideH.originY + sideZ.edgeDistPx, 'Side Z dot sits below bottom edge to clear green rotator while dragging up=+Z');
+  assert.ok(frontZ && frontZ.uy < -0.9 && frontZ.tipY > frontH.originY + frontZ.edgeDistPx, 'Front Z dot sits below bottom edge to clear green rotator while dragging up=+Z');
+
+  // Helper dots sync test (minified host without updateResizeHelperPos): all 4 red resize helpers + green rotation helper move by (dx,dy,dz)
+  const makePtMesh = (name, x, y, z) => ({ name, position: { x, y, z }, isMesh: true, updateMatrixWorld() {} });
+  const topBoxMesh = makePtMesh('cuboid', 10, -5, -1);
+  const topResize = [
+    makePtMesh('resizeHelper_0', 8, -4, -1),
+    makePtMesh('resizeHelper_1', 12, -4, -1),
+    makePtMesh('resizeHelper_2', 12, -6, -1),
+    makePtMesh('resizeHelper_3', 8, -6, -1),
+  ];
+  const topRot = makePtMesh('rotationHelper', 10, -3.5, -1);
+  const topParent = { children: [topBoxMesh, ...topResize, topRot] };
+  topBoxMesh.parent = topParent;
+  const brSandbox = {
+    window: null,
+    location: { hostname: 'cvat.edufun.ai', pathname: '/tasks/1/jobs/1' },
+    document: { title: 'CVAT', querySelector: () => null },
+    addEventListener: () => {},
+    __CVAT3DPRO_MATH__: M,
+  };
+  brSandbox.window = brSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'cvat_bridge.js'), 'utf8'), brSandbox);
+  const brStore = {
+    getState: () => ({
+      annotation: {
+        job: { instance: { dimension: '3d' } },
+        player: { frame: { number: 0 } },
+        annotations: { states: [{ clientID: 1, shapeType: 'cuboid', points: [10, -5, -1, 0, 0, 0, 4.4, 1.8, 1.6] }], activatedStateID: 1 },
+        canvas: {
+          instance: {
+            views: { perspective: { scene: { isScene: true, children: [] }, camera: { isCamera: true } }, top: { scene: { isScene: true, children: [topParent] }, camera: { isCamera: true } } },
+            drawnObjects: { 1: { cuboid: { perspective: makePtMesh('cuboid', 10, -5, -1), top: topBoxMesh } } },
+          },
+        },
+      },
+    }),
+  };
+  brSandbox.__CVAT3DPRO_BRIDGE__.previewCuboidPositionLive(brStore, 1, 12, -3, -1); // dx=+2, dy=+2, dz=0
+  assert.strictEqual(topBoxMesh.position.x, 12);
+  assert.strictEqual(topBoxMesh.position.y, -3);
+  assert.strictEqual(topResize[0].position.x, 10);
+  assert.strictEqual(topResize[0].position.y, -2);
+  assert.strictEqual(topResize[3].position.x, 10);
+  assert.strictEqual(topResize[3].position.y, -4);
+  assert.strictEqual(topRot.position.x, 12);
+  assert.strictEqual(topRot.position.y, -1.5);
+
+  // Axis-constrained translation on 37-deg rotated cuboid produces 0.000000m orthogonal drift
+  const yaw = (37 * Math.PI) / 180;
+  const start = [12, -5, -1.0, 0, 0, yaw, 4.5, 1.9, 1.55];
+  const R = M.eulerXYZMatrix(0, 0, yaw);
+  const moveX = M.computeAxisConstrainedTranslation(start, 'x', 1.25);
+  const dxVec = [moveX[0] - start[0], moveX[1] - start[1], moveX[2] - start[2]];
+  assert.ok(Math.abs(dxVec[0] * R[0][0] + dxVec[1] * R[1][0] + dxVec[2] * R[2][0] - 1.25) < 1e-9);
+  assert.ok(Math.abs(dxVec[0] * R[0][1] + dxVec[1] * R[1][1] + dxVec[2] * R[2][1]) < 1e-9, 'Zero local-Y drift when moving X');
+  assert.ok(Math.abs(dxVec[0] * R[0][2] + dxVec[1] * R[1][2] + dxVec[2] * R[2][2]) < 1e-9, 'Zero local-Z drift when moving X');
+
+  const moveY = M.computeAxisConstrainedTranslation(start, 'y', -0.75);
+  const dyVec = [moveY[0] - start[0], moveY[1] - start[1], moveY[2] - start[2]];
+  assert.ok(Math.abs(dyVec[0] * R[0][1] + dyVec[1] * R[1][1] + dyVec[2] * R[2][1] - (-0.75)) < 1e-9);
+  assert.ok(Math.abs(dyVec[0] * R[0][0] + dyVec[1] * R[1][0] + dyVec[2] * R[2][0]) < 1e-9, 'Zero local-X drift when moving Y');
+
+  const moveZ = M.computeAxisConstrainedTranslation(start, 'z', 0.42);
+  assert.ok(Math.abs(moveZ[0] - start[0]) < 1e-9 && Math.abs(moveZ[1] - start[1]) < 1e-9 && Math.abs(moveZ[2] - (start[2] + 0.42)) < 1e-9);
+
+  // Module wiring checks
+  const manifestSrc = fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'main.js'), 'utf8');
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const gizmoSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ortho_gizmo.js'), 'utf8');
+  assert.ok(manifestSrc.includes('page/ortho_gizmo.js'));
+  assert.ok(mainSrc.includes('__CVAT3DPRO_GIZMO__'));
+  assert.ok(panelSrc.includes('showAxisGizmo') && panelSrc.includes('Khóa trục X/Y/Z'));
+  assert.ok(gizmoSrc.includes('computeOrthoAxisHandles') && gizmoSrc.includes('computeAxisConstrainedTranslation'));
+});
+
+runTest('new_box_guideline_yaw_auto_orient_and_rotate', async () => {
+  assert.strictEqual(M.normalizeYawDeg(270), -90);
+  assert.strictEqual(M.normalizeYawDeg(-270), 90);
+  assert.strictEqual(M.normalizeYawDeg(180), 180);
+  assert.strictEqual(M.normalizeYawDeg(-180), 180);
+  assert.strictEqual(M.normalizeYawDeg(360), 0);
+
+  assert.strictEqual(M.sanitizeSettings({}).newBoxYawDeg, 0);
+  assert.strictEqual(M.sanitizeSettings({ newBoxYawDeg: 270 }).newBoxYawDeg, -90);
+
+  // 1. computeSpawnOrientedPoints
+  const boxDefault = [10, 0, -1, 0, 0, 0, 4.4, 1.8, 1.5];
+  const r1 = M.computeSpawnOrientedPoints(boxDefault, -90);
+  assert.strictEqual(r1.changed, true);
+  assert.ok(Math.abs(r1.points[5] - (-Math.PI / 2)) < 1e-6);
+
+  const rDup = M.computeSpawnOrientedPoints(r1.points, -90);
+  assert.strictEqual(rDup.changed, false, 'Already oriented box must not re-trigger');
+
+  const boxManual37 = [10, 0, -1, 0, 0, (37 * Math.PI) / 180, 4.4, 1.8, 1.5];
+  assert.strictEqual(M.computeSpawnOrientedPoints(boxManual37, -90).changed, false, 'Custom angled box must not be overwritten');
+  const rForced = M.computeSpawnOrientedPoints(boxManual37, -90, { force: true });
+  assert.strictEqual(rForced.changed, true);
+  assert.ok(Math.abs(rForced.points[5] - (-Math.PI / 2)) < 1e-6);
+
+  const rot90 = M.rotateCuboidYawByDeg(boxDefault, 90);
+  assert.ok(Math.abs(rot90[5] - Math.PI / 2) < 1e-6);
+  const rotBack = M.rotateCuboidYawByDeg(rot90, -90);
+  assert.ok(Math.abs(rotBack[5]) < 1e-6);
+
+  // 2. cuboid_fx.js rotates bag.cube DRAW preview ONCE when newBoxYawDeg = -90 and respects manual override
+  const cubePersp = { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 }, parent: {}, visible: true, material: { color: { getHex: () => 0xffffff, setHex: () => {} }, opacity: 0.4, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, depthTest: true }, children: [] };
+  const cfxSettings = { cuboidStyle: 'box', cuboidBrightness: 1.0, highlightBoxPoints: false, newBoxYawDeg: -90 };
+  const cfxSandbox = {
+    window: null,
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      getSettings: () => cfxSettings,
+      getShapesAppearanceConfig: () => ({ opacity: 35, selectedOpacity: 70, colorBy: 'Label', outlined: false }),
+      resolveCuboidBaseColor: () => '#faad14',
+      get3DRuntime: () => ({ activatedStateID: null, states: [], canvasInstance: {} }),
+      findCanvas3DViewsAndObjects: () => ({ drawnObjects: {}, cube: { perspective: cubePersp } }),
+    },
+  };
+  cfxSandbox.window = cfxSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'cuboid_fx.js'), 'utf8'), cfxSandbox);
+  cfxSandbox.__CVAT3DPRO_CUBOIDFX__.syncCuboidFX({});
+  assert.ok(Math.abs(cubePersp.rotation.z - (-Math.PI / 2)) < 1e-6, 'DRAW preview cube must spawn rotated to -90 deg');
+  cubePersp.rotation.z = 0.4; // user manually rotates during preview
+  cfxSandbox.__CVAT3DPRO_CUBOIDFX__.syncCuboidFX({});
+  assert.ok(Math.abs(cubePersp.rotation.z - 0.4) < 1e-6, 'Manual rotation during DRAW preview must stay intact');
+
+  // 3. smart_tools.js handleStoreChangeForAutoOrient: ignores existing frames & undo/redo, auto-orients ONLY newly spawned default box
+  let frameNum = 0;
+  let statesList = [{ clientID: 1, shapeType: 'cuboid', points: [5, 0, -1, 0, 0, 0, 4, 2, 1.5] }];
+  const updateLog = [];
+  const smartSettings = { newBoxYawDeg: -90, rangeRingGroundZOffset: 0, autoGroundOnFit: true };
+  const stSandbox = {
+    window: null,
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      getSettings: () => smartSettings,
+      updateSettings: (patch) => Object.assign(smartSettings, patch),
+      get3DRuntime: () => ({ job: { id: 1, taskId: 10 }, frameNumber: frameNum, activatedStateID: null, states: statesList, canvasInstance: {} }),
+      findCanvas3DViewsAndObjects: () => ({ views: { perspective: { scene: { children: [] } } } }),
+      findPointsObjectsInScene: () => [],
+      getCuboidsWithLiveTransforms: () => statesList.map((s) => ({ ...s, isActive: false, isLive: false })),
+      updateCuboidPoints: async (_store, stObj, nextPts) => {
+        stObj.points = [...nextPts];
+        updateLog.push({ id: stObj.clientID, pts: [...nextPts] });
+        return true;
+      },
+    },
+  };
+  stSandbox.window = stSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'smart_tools.js'), 'utf8'), stSandbox);
+  stSandbox.__CVAT3DPRO_SMART__.startSmartTools({});
+  assert.strictEqual(updateLog.length, 0, 'Pre-existing boxes on frame 0 must not be touched');
+
+  // Switch to frame 1 with pre-existing yaw=0 box #2
+  frameNum = 1;
+  statesList = [{ clientID: 2, shapeType: 'cuboid', points: [6, 0, -1, 0, 0, 0, 4, 2, 1.5] }];
+  stSandbox.__CVAT3DPRO_SMART__.handleStoreChangeForAutoOrient({});
+  assert.strictEqual(updateLog.length, 0, 'Switching frames must never auto-rotate existing boxes');
+
+  // User spawns brand-new default box #99 on frame 1 -> must auto-orient ONCE
+  const box99 = { clientID: 99, shapeType: 'cuboid', points: [12, 1, -1, 0, 0, 0, 4.4, 1.8, 1.5] };
+  statesList.push(box99);
+  stSandbox.__CVAT3DPRO_SMART__.handleStoreChangeForAutoOrient({});
+  assert.strictEqual(updateLog.length, 1);
+  assert.strictEqual(updateLog[0].id, 99);
+  assert.ok(Math.abs(box99.points[5] - (-Math.PI / 2)) < 1e-6);
+
+  // Undo & Redo simulation on #99 -> must NOT re-trigger
+  statesList = [{ clientID: 2, shapeType: 'cuboid', points: [6, 0, -1, 0, 0, 0, 4, 2, 1.5] }];
+  stSandbox.__CVAT3DPRO_SMART__.handleStoreChangeForAutoOrient({});
+  statesList.push({ clientID: 99, shapeType: 'cuboid', points: [12, 1, -1, 0, 0, 0, 4.4, 1.8, 1.5] });
+  stSandbox.__CVAT3DPRO_SMART__.handleStoreChangeForAutoOrient({});
+  assert.strictEqual(updateLog.length, 1, 'Undo/redo must not re-rotate already known clientID');
+
+  // 4. Wiring check across ui_panel.js, keyboard_nudge.js & main.js
+  const panelSrc2 = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const nudgeSrc2 = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
+  const mainSrc2 = fs.readFileSync(path.join(EXT_DIR, 'page', 'main.js'), 'utf8');
+  assert.ok(panelSrc2.includes('newBoxYawDeg') && panelSrc2.includes('spawn-yaw-input') && panelSrc2.includes('captureNewBoxYawFromSelected'));
+  assert.ok(nudgeSrc2.includes('rotateSelectedYawByDeg(-90') && nudgeSrc2.includes('rotateSelectedYawByDeg(90'));
+  assert.ok(mainSrc2.includes('handleStoreChangeForAutoOrient'));
+});
+
+await Promise.all(pendingTests);
+const passed = results.filter((r) => r.passed).length;
+const failed = results.filter((r) => !r.passed);
+const report = {
+  status: failed.length === 0 ? 'PASSED' : 'FAILED',
+  total_tests: results.length,
+  passed_tests: passed,
+  failed_tests: failed.length,
+  failures: failed.map((f) => ({ name: f.name, reason: f.error })),
+};
+console.log(JSON.stringify(report, null, 2));
+if (failed.length > 0) {
+  process.exit(1);
+}

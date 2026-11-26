@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CVAT 3D Pro</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="hdr">
+      <div>
+        <div class="title">CVAT 3D Pro</div>
+        <div class="sub">UI gọn · Range Rings · HUD · 3D→2D</div>
+      </div>
+      <span class="ver">v2.0</span>
+    </header>
+
+    <section class="card">
+      <label class="toggle-row" for="optEnabled">
+        <span>Bật Extension trên CVAT 3D</span>
+        <input id="optEnabled" type="checkbox" checked aria-label="Bật Extension trên CVAT 3D" />
+      </label>
+      <label class="toggle-row" for="optDedupHost">
+        <span>Tự ẩn nút trùng với CVAT Host</span>
+        <input id="optDedupHost" type="checkbox" checked aria-label="Tự ẩn nút trùng với CVAT Host" />
+      </label>
+      <label class="toggle-row" for="optForceLocal">
+        <span>Bật cả trên CVAT Local đã có UI riêng</span>
+        <input id="optForceLocal" type="checkbox" aria-label="Bật cả trên CVAT Local đã có UI riêng" />
+      </label>
+      <div class="hint">Tắt tự ẩn nếu muốn giữ toàn bộ nút trên host khác. Mặc định tự tắt trên <code>localhost:8080</code> để dùng bản 3D Pro Native.</div>
+    </section>
+
+    <section class="card">
+      <div class="card-hdr">
+        <span>Calib 3D→2D cho Camera</span>
+        <button id="btnPing" class="btn-mini">Kiểm tra</button>
+      </div>
+
+      <div class="bridge-row">
+        <div class="bridge-label">
+          <span>Calib Bridge (tùy chọn)</span>
+          <span id="stCalib" class="badge badge-wait">...</span>
+        </div>
+        <input id="urlCalib" type="text" placeholder="http://127.0.0.1:5055" aria-label="URL của Calib Bridge" />
+      </div>
+
+      <div class="actions">
+        <button id="btnSave" class="btn-primary">Lưu URL</button>
+        <span id="saveMsg" class="save-msg"></span>
+      </div>
+
+      <div class="hint">
+        Trên <b>CVAT Online</b> (<code>cvat.edufun.ai</code>...), tab <b>2D</b> tự động tắt vì host đã chiếu sẵn. Trên <b>CVAT Local</b>, bấm <b>📂 calib.json</b> trong tab 2D để chiếu offline (<span id="calibCacheBadge">chưa có cache</span>).
+      </div>
+    </section>
+
+    <section class="card shortcuts">
+      <div class="card-hdr">Phím tắt 3D Pro</div>
+      <div class="kv"><code>T</code><span>Auto Tight-Fit box theo điểm LiDAR</span></div>
+      <div class="kv"><code>Y</code><span>L-Shape xoay hướng Yaw khớp góc tường</span></div>
+      <div class="kv"><code>B</code><span>Hạ đáy box sát mặt đất (+Shift = cả frame)</span></div>
+      <div class="kv"><code>R</code><span>Lật đầu xe 180°</span></div>
+      <div class="kv"><code>Q</code><span>Nhảy tới box nghi lỗi (QA)</span></div>
+      <div class="kv"><code>Alt+C / V</code><span>Copy / Dán kích thước L×W×H</span></div>
+      <div class="kv"><code>←↑→↓ [ ] ,.</code><span>Chỉnh tinh (khi host chưa có)</span></div>
+    </section>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

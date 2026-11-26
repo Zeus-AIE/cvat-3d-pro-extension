@@ -1,0 +1,2900 @@
+/* Shared Pure Math Module for CVAT 3D Pro
+ * Exposes globalThis.__CVAT3DPRO_MATH__ (MAIN world) and module.exports (Node tests).
+ */
+((root) => {
+  const RING_COLORS = [
+    '#e84545', // 10 m - red
+    '#f59e0b', // 20 m - orange
+    '#2fbf71', // 30 m - green
+    '#e040fb', // 50 m - magenta
+    '#38bdf8', // sky blue
+    '#f43f5e', // rose
+  ];
+
+  const DEFAULT_SETTINGS = {
+    projectSelectedOnly: false,
+    showDistanceToEgo: true,
+    showRangeRings: true,
+    showGroundPlane: false,
+    groundPlaneOpacity: 0.26,
+    groundPlaneColor: '#22d3ee',
+    showGroundGrid: true,
+    groundGridDensity: 2.0, // cells per meter (0.25..4.0; 2.0 = 0.5m fine / 2m med / 10m major)
+    highlightSunkenBoxes: true,
+    showAxisGizmo: true,
+    newBoxYawDeg: 0,
+    rangeRingRadii: [10, 20, 30, 50],
+    rangeRingGroundZOffset: 0,
+    pointColorMode: 'original', // 'original' | 'white' | 'height'
+    whitePointCloud: false,
+    highlightBoxPoints: true,
+    pointSizeMultiplier: 1.0,
+    pointBrightness: 1.0,
+    pointShape: 'square', // 'square' | 'circle' | 'soft' | 'diamond' | 'ring' | 'cross'
+    cuboidBrightness: 1.0,
+    cuboidStyle: 'box', // 'box' | 'wire' | 'corners' | 'footprint' | 'neon'
+    autoGroundOnFit: true,
+    keyboardMoveRotateFront: true,
+    moveStepM: 0.01,
+    rotateStepDeg: 1.0,
+    showDimensionsOnBox: false,
+    highlightOutOfRangeM: 50,
+    compactSidebar: true,
+  };
+
+  const BOX_EDGES = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+
+  const MIN_DEPTH_M = 0.30;
+  const EDGE_STEPS = 12;
+
+  const POINT_SHAPE_CODES = {
+    square: 0,
+    circle: 1,
+    soft: 2,
+    diamond: 3,
+    ring: 4,
+    cross: 5,
+  };
+
+  function parseRadiiString(raw) {
+    const parsed = String(raw || '')
+      .split(/[\s,;]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0 && n <= 500);
+    const uniq = Array.from(new Set(parsed.map((n) => Math.round(n * 10) / 10))).sort((a, b) => a - b);
+    return uniq.length ? uniq : [...DEFAULT_SETTINGS.rangeRingRadii];
+  }
+
+  function parseHexColorRgb(hex, fallbackHex = '#22d3ee') {
+    const raw = typeof hex === 'string' ? hex.trim().toLowerCase() : '';
+    const fb = typeof fallbackHex === 'string' ? fallbackHex.trim().toLowerCase() : '';
+    const clean = /^#[0-9a-f]{6}$/.test(raw)
+      ? raw
+      : (/^#[0-9a-f]{6}$/.test(fb) ? fb : '#22d3ee');
+    const hexInt = parseInt(clean.slice(1), 16);
+    const r = (hexInt >> 16) & 255;
+    const g = (hexInt >> 8) & 255;
+    const b = hexInt & 255;
+    return {
+      hex: clean,
+      r,
+      g,
+      b,
+      r01: r / 255,
+      g01: g / 255,
+      b01: b / 255,
+      hexInt,
+    };
+  }
+
+  function sanitizeSettings(raw) {
+    const d = DEFAULT_SETTINGS;
+    if (!raw || typeof raw !== 'object') {
+      return { ...d, rangeRingRadii: [...d.rangeRingRadii] };
+    }
+    const radii = Array.isArray(raw.rangeRingRadii)
+      ? raw.rangeRingRadii.map(Number).filter((n) => Number.isFinite(n) && n > 0 && n <= 500)
+      : [];
+    const pointSize = Number(raw.pointSizeMultiplier);
+    const pointBri = Number(raw.pointBrightness);
+    const validPointShapes = ['square', 'circle', 'soft', 'diamond', 'ring', 'cross'];
+    const pointShape = validPointShapes.includes(raw.pointShape) ? raw.pointShape : d.pointShape;
+    const cuboidBri = Number(raw.cuboidBrightness);
+    const validStyles = ['box', 'wire', 'corners', 'footprint', 'neon'];
+    const cuboidStyle = validStyles.includes(raw.cuboidStyle) ? raw.cuboidStyle : d.cuboidStyle;
+    const moveStep = Number(raw.moveStepM);
+    const rotStep = Number(raw.rotateStepDeg);
+    const zOffset = Number(raw.rangeRingGroundZOffset);
+    const groundOp = Number(raw.groundPlaneOpacity);
+    const rawGroundColor = typeof raw.groundPlaneColor === 'string' ? raw.groundPlaneColor.trim().toLowerCase() : '';
+    const groundPlaneColor = /^#[0-9a-f]{6}$/.test(rawGroundColor) ? rawGroundColor : d.groundPlaneColor;
+    const groundGridDens = Number(raw.groundGridDensity);
+    const outRange = Number(raw.highlightOutOfRangeM);
+    let pointColorMode = d.pointColorMode;
+    if (raw.pointColorMode === 'original' || raw.pointColorMode === 'white' || raw.pointColorMode === 'height') {
+      pointColorMode = raw.pointColorMode;
+    } else if (raw.whitePointCloud === true) {
+      pointColorMode = 'white';
+    }
+    return {
+      projectSelectedOnly: typeof raw.projectSelectedOnly === 'boolean' ? raw.projectSelectedOnly : d.projectSelectedOnly,
+      showDistanceToEgo: typeof raw.showDistanceToEgo === 'boolean' ? raw.showDistanceToEgo : d.showDistanceToEgo,
+      showRangeRings: typeof raw.showRangeRings === 'boolean' ? raw.showRangeRings : d.showRangeRings,
+      showGroundPlane: typeof raw.showGroundPlane === 'boolean' ? raw.showGroundPlane : d.showGroundPlane,
+      groundPlaneOpacity: Number.isFinite(groundOp) ? Math.max(0.05, Math.min(0.95, Math.round(groundOp * 100) / 100)) : d.groundPlaneOpacity,
+      groundPlaneColor,
+      showGroundGrid: typeof raw.showGroundGrid === 'boolean' ? raw.showGroundGrid : d.showGroundGrid,
+      groundGridDensity: Number.isFinite(groundGridDens) ? Math.max(0.25, Math.min(4.0, Math.round(groundGridDens * 100) / 100)) : d.groundGridDensity,
+      highlightSunkenBoxes: typeof raw.highlightSunkenBoxes === 'boolean' ? raw.highlightSunkenBoxes : d.highlightSunkenBoxes,
+      showAxisGizmo: typeof raw.showAxisGizmo === 'boolean' ? raw.showAxisGizmo : d.showAxisGizmo,
+      newBoxYawDeg: Number.isFinite(Number(raw.newBoxYawDeg)) ? normalizeYawDeg(Number(raw.newBoxYawDeg)) : d.newBoxYawDeg,
+      rangeRingRadii: radii.length ? Array.from(new Set(radii)).sort((a, b) => a - b) : [...d.rangeRingRadii],
+      rangeRingGroundZOffset: Number.isFinite(zOffset) ? Math.max(-5, Math.min(5, zOffset)) : d.rangeRingGroundZOffset,
+      pointColorMode,
+      whitePointCloud: pointColorMode === 'white',
+      highlightBoxPoints: typeof raw.highlightBoxPoints === 'boolean' ? raw.highlightBoxPoints : d.highlightBoxPoints,
+      pointSizeMultiplier: Number.isFinite(pointSize) ? Math.max(0.5, Math.min(8, Math.round(pointSize * 100) / 100)) : d.pointSizeMultiplier,
+      pointBrightness: Number.isFinite(pointBri) ? Math.max(0.4, Math.min(2.2, Math.round(pointBri * 100) / 100)) : d.pointBrightness,
+      pointShape,
+      cuboidBrightness: Number.isFinite(cuboidBri) ? Math.max(0.4, Math.min(2.2, Math.round(cuboidBri * 20) / 20)) : d.cuboidBrightness,
+      cuboidStyle,
+      autoGroundOnFit: typeof raw.autoGroundOnFit === 'boolean' ? raw.autoGroundOnFit : d.autoGroundOnFit,
+      keyboardMoveRotateFront: typeof raw.keyboardMoveRotateFront === 'boolean' ? raw.keyboardMoveRotateFront : d.keyboardMoveRotateFront,
+      moveStepM: Number.isFinite(moveStep) && moveStep > 0 ? Math.max(0.001, Math.min(5, moveStep)) : d.moveStepM,
+      rotateStepDeg: Number.isFinite(rotStep) && rotStep > 0 ? Math.max(0.1, Math.min(90, rotStep)) : d.rotateStepDeg,
+      showDimensionsOnBox: typeof raw.showDimensionsOnBox === 'boolean' ? raw.showDimensionsOnBox : d.showDimensionsOnBox,
+      highlightOutOfRangeM: Number.isFinite(outRange) && outRange >= 0 ? Math.min(500, outRange) : d.highlightOutOfRangeM,
+      compactSidebar: typeof raw.compactSidebar === 'boolean' ? raw.compactSidebar : d.compactSidebar,
+    };
+  }
+
+  const groundSurfaceCache = new WeakMap();
+
+  function fitWeightedGroundPlane(cells, initPlane, iters = 3, maxSlope = 0.08) {
+    let pA = initPlane[0];
+    let pB = initPlane[1];
+    let pC = initPlane[2];
+    if (!cells || cells.length < 6) return [pA, pB, pC];
+    for (let it = 0; it < iters; it++) {
+      let sw = 0;
+      let swx = 0;
+      let swy = 0;
+      let swz = 0;
+      for (let i = 0; i < cells.length; i++) {
+        const [cx, cy, rz, baseW] = cells[i];
+        let w = baseW;
+        if (it > 0) {
+          const err = rz - (pA * cx + pB * cy + pC);
+          if (err > 0.16) w *= 0.02;
+          else if (err < -0.22) w *= 0.05;
+          else if (Math.abs(err) > 0.08) w *= 0.4;
+        }
+        sw += w;
+        swx += w * cx;
+        swy += w * cy;
+        swz += w * rz;
+      }
+      if (sw < 3) break;
+      const mx = swx / sw;
+      const my = swy / sw;
+      const mz = swz / sw;
+      let sxx = 6.0;
+      let syy = 6.0;
+      let sxy = 0;
+      let sxz = 0;
+      let syz = 0;
+      for (let i = 0; i < cells.length; i++) {
+        const [cx, cy, rz, baseW] = cells[i];
+        let w = baseW;
+        if (it > 0) {
+          const err = rz - (pA * cx + pB * cy + pC);
+          if (err > 0.16) w *= 0.02;
+          else if (err < -0.22) w *= 0.05;
+          else if (Math.abs(err) > 0.08) w *= 0.4;
+        }
+        const dx = cx - mx;
+        const dy = cy - my;
+        const dz = rz - mz;
+        sxx += w * dx * dx;
+        syy += w * dy * dy;
+        sxy += w * dx * dy;
+        sxz += w * dx * dz;
+        syz += w * dy * dz;
+      }
+      const det = sxx * syy - sxy * sxy;
+      if (Math.abs(det) > 1e-6) {
+        pA = Math.max(-maxSlope, Math.min(maxSlope, (sxz * syy - syz * sxy) / det));
+        pB = Math.max(-maxSlope, Math.min(maxSlope, (sxx * syz - sxy * sxz) / det));
+        pC = mz - pA * mx - pB * my;
+      }
+    }
+    return [pA, pB, pC];
+  }
+
+  function buildGroundSurfaceModel(positions, opts = {}) {
+    if (!positions || positions.length < 60) {
+      return { ok: false };
+    }
+    const cellSize = Math.max(0.75, Math.min(4.0, Number(opts.cellSize) || 1.0));
+    const maxRadius = Math.max(20, Math.min(90, Number(opts.maxRadius) || 63));
+    const maxRadius2 = maxRadius * maxRadius;
+    const count = Math.floor(positions.length / 3);
+    const sampleStep = Math.max(1, Math.floor(count / 6000));
+
+    const nearPtsZ = [];
+    const allPtsZ = [];
+
+    for (let i = 0; i < count; i += sampleStep) {
+      const i3 = i * 3;
+      const x = positions[i3];
+      const y = positions[i3 + 1];
+      const z = positions[i3 + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const r2 = x * x + y * y;
+      if (r2 > maxRadius2) continue;
+      if (r2 >= 6.76) allPtsZ.push(z);
+      if (r2 >= 7.84 && r2 <= 324) nearPtsZ.push(z);
+    }
+    if (!allPtsZ.length && !nearPtsZ.length) return { ok: false };
+
+    const minX = -maxRadius;
+    const maxX = maxRadius;
+    const minY = -maxRadius;
+    const maxY = maxRadius;
+    const cols = Math.max(4, Math.min(131, Math.round((maxX - minX) / cellSize) + 1));
+    const rows = Math.max(4, Math.min(131, Math.round((maxY - minY) / cellSize) + 1));
+    const numCells = cols * rows;
+
+    // Pass 1: Find outlier-proof lowest point Z per cell (exclude ego roof r < 2.6m)
+    const K = 6;
+    const cellMins = new Float32Array(numCells * K);
+    cellMins.fill(Infinity);
+    const cellCounts = new Uint8Array(numCells);
+
+    for (let i = 0; i < count; i++) {
+      const i3 = i * 3;
+      const x = positions[i3];
+      const y = positions[i3 + 1];
+      const z = positions[i3 + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const r2 = x * x + y * y;
+      if (r2 < 6.76 || r2 > maxRadius2) continue;
+      const gx = Math.floor((x - minX) / cellSize);
+      const gy = Math.floor((y - minY) / cellSize);
+      if (gx < 0 || gx >= cols || gy < 0 || gy >= rows) continue;
+      const idx = gy * cols + gx;
+      const base = idx * K;
+      const curCnt = cellCounts[idx];
+      if (curCnt < K) {
+        let pos = curCnt;
+        while (pos > 0 && cellMins[base + pos - 1] > z) {
+          cellMins[base + pos] = cellMins[base + pos - 1];
+          pos--;
+        }
+        cellMins[base + pos] = z;
+        cellCounts[idx] = curCnt + 1;
+      } else if (z < cellMins[base + K - 1]) {
+        let pos = K - 1;
+        while (pos > 0 && cellMins[base + pos - 1] > z) {
+          cellMins[base + pos] = cellMins[base + pos - 1];
+          pos--;
+        }
+        cellMins[base + pos] = z;
+      }
+    }
+
+    const cellLow = new Float32Array(numCells);
+    cellLow.fill(Infinity);
+    for (let idx = 0; idx < numCells; idx++) {
+      const cnt = cellCounts[idx];
+      if (cnt === 0) continue;
+      const base = idx * K;
+      const startSlot = (cnt >= 3 && (cellMins[base + 1] - cellMins[base]) > 0.12) ? 1 : 0;
+      cellLow[idx] = cellMins[base + startSlot];
+    }
+
+    // Pass 2: Compute unbiased mean of road-band dots [cellLow, cellLow + 0.08m] + vertical object occupancy
+    const bandSum = new Float64Array(numCells);
+    const bandCnt = new Uint16Array(numCells);
+    const objCnt = new Uint16Array(numCells);
+    for (let i = 0; i < count; i++) {
+      const i3 = i * 3;
+      const x = positions[i3];
+      const y = positions[i3 + 1];
+      const z = positions[i3 + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const r2 = x * x + y * y;
+      if (r2 < 6.76 || r2 > maxRadius2) continue;
+      const gx = Math.floor((x - minX) / cellSize);
+      const gy = Math.floor((y - minY) / cellSize);
+      if (gx < 0 || gx >= cols || gy < 0 || gy >= rows) continue;
+      const idx = gy * cols + gx;
+      const lowRef = cellLow[idx];
+      if (lowRef < Infinity) {
+        const relZ = z - lowRef;
+        if (relZ >= 0 && relZ <= 0.08) {
+          bandSum[idx] += z;
+          bandCnt[idx]++;
+        } else if (relZ >= 0.16 && relZ <= 2.40) {
+          if (objCnt[idx] < 65535) objCnt[idx]++;
+        }
+      }
+    }
+
+    const rawZ = new Float32Array(numCells);
+    const hasCell = new Uint8Array(numCells);
+    const nearOpenCellZs = [];
+    const nearCellZs = [];
+    const allCellZs = [];
+    let validCount = 0;
+
+    for (let gy = 0; gy < rows; gy++) {
+      const cy = minY + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const idx = gy * cols + gx;
+        const lowRef = cellLow[idx];
+        if (!(lowRef < Infinity)) continue;
+        const zVal = bandCnt[idx] > 0 ? (bandSum[idx] / bandCnt[idx]) : lowRef;
+        rawZ[idx] = zVal;
+        hasCell[idx] = 1;
+        validCount++;
+        allCellZs.push(zVal);
+        const cx = minX + (gx + 0.5) * cellSize;
+        const r2 = cx * cx + cy * cy;
+        if (r2 >= 7.84 && r2 <= 324) {
+          nearCellZs.push(zVal);
+          if (objCnt[idx] <= 1) nearOpenCellZs.push(zVal);
+        }
+      }
+    }
+    if (validCount < 3) return { ok: false };
+
+    // Exact near-ego road seed Z using median of dominant open-road cluster (0.000m bias)
+    let seedZ = -1.73;
+    if (nearOpenCellZs.length >= 6) {
+      nearOpenCellZs.sort((a, b) => a - b);
+      const p10 = quantileSorted(nearOpenCellZs, 0.10);
+      const band = nearOpenCellZs.filter((z) => z >= p10 - 0.08 && z <= p10 + 0.16);
+      seedZ = band.length ? quantileSorted(band, 0.50) : p10;
+    } else if (nearCellZs.length >= 6) {
+      nearCellZs.sort((a, b) => a - b);
+      const p10 = quantileSorted(nearCellZs, 0.10);
+      const band = nearCellZs.filter((z) => z >= p10 - 0.08 && z <= p10 + 0.16);
+      seedZ = band.length ? quantileSorted(band, 0.50) : p10;
+    } else if (nearPtsZ.length >= 20) {
+      nearPtsZ.sort((a, b) => a - b);
+      seedZ = quantileSorted(nearPtsZ, 0.08);
+    } else {
+      allCellZs.sort((a, b) => a - b);
+      const p10 = quantileSorted(allCellZs, 0.10);
+      const band = allCellZs.filter((z) => z >= p10 - 0.08 && z <= p10 + 0.16);
+      seedZ = band.length ? quantileSorted(band, 0.50) : p10;
+    }
+
+    // Stage 1: Initial near-road tilted plane FIRST, then tight open-road BFS seeds
+    const nearRoadCells = [];
+    for (let gy = 0; gy < rows; gy++) {
+      const cy = minY + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const idx = gy * cols + gx;
+        if (!hasCell[idx]) continue;
+        const cx = minX + (gx + 0.5) * cellSize;
+        const r2 = cx * cx + cy * cy;
+        if (r2 <= 484 && objCnt[idx] <= 1 && rawZ[idx] >= seedZ - 0.28 && rawZ[idx] <= seedZ + 0.22) {
+          nearRoadCells.push([cx, cy, rawZ[idx], 1.0 / (1.0 + 0.03 * Math.sqrt(r2))]);
+        }
+      }
+    }
+    if (nearRoadCells.length < 10) {
+      for (let gy = 0; gy < rows; gy++) {
+        const cy = minY + (gy + 0.5) * cellSize;
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          if (!hasCell[idx]) continue;
+          const cx = minX + (gx + 0.5) * cellSize;
+          const r2 = cx * cx + cy * cy;
+          if (r2 <= 484 && rawZ[idx] >= seedZ - 0.30 && rawZ[idx] <= seedZ + 0.25) {
+            nearRoadCells.push([cx, cy, rawZ[idx], 1.0 / (1.0 + 0.03 * Math.sqrt(r2))]);
+          }
+        }
+      }
+    }
+
+    let plane = fitWeightedGroundPlane(nearRoadCells, [0, 0, seedZ], 3, 0.06);
+    const ground = new Uint8Array(numCells);
+    const queue = [];
+    for (let gy = 0; gy < rows; gy++) {
+      const cy = minY + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const idx = gy * cols + gx;
+        if (!hasCell[idx]) continue;
+        const cx = minX + (gx + 0.5) * cellSize;
+        const r2 = cx * cx + cy * cy;
+        if (r2 > 256 || objCnt[idx] > 1) continue;
+        const pZ = plane[0] * cx + plane[1] * cy + plane[2];
+        const dzP = rawZ[idx] - pZ;
+        if (dzP >= -0.16 && dzP <= 0.08) {
+          ground[idx] = 1;
+          queue.push(idx);
+        }
+      }
+    }
+
+    // Fallback seed for localized/far synthetic test patches that have no open cells within 16m
+    if (queue.length === 0) {
+      for (let gy = 0; gy < rows; gy++) {
+        const cy = minY + (gy + 0.5) * cellSize;
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          if (!hasCell[idx] || objCnt[idx] > 1) continue;
+          const cx = minX + (gx + 0.5) * cellSize;
+          const pZ = plane[0] * cx + plane[1] * cy + plane[2];
+          if (Math.abs(rawZ[idx] - pZ) <= 0.22) {
+            nearRoadCells.push([cx, cy, rawZ[idx], 1.0 / (1.0 + 0.03 * Math.hypot(cx, cy))]);
+            ground[idx] = 1;
+            queue.push(idx);
+          }
+        }
+      }
+    }
+    if (queue.length === 0) {
+      for (let gy = 0; gy < rows; gy++) {
+        const cy = minY + (gy + 0.5) * cellSize;
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          if (!hasCell[idx]) continue;
+          const cx = minX + (gx + 0.5) * cellSize;
+          if (Math.abs(rawZ[idx] - seedZ) <= 0.28) {
+            nearRoadCells.push([cx, cy, rawZ[idx], 1.0 / (1.0 + 0.03 * Math.hypot(cx, cy))]);
+            ground[idx] = 1;
+            queue.push(idx);
+          }
+        }
+      }
+      if (nearRoadCells.length >= 6) {
+        plane = fitWeightedGroundPlane(nearRoadCells, plane, 3, 0.06);
+      }
+    }
+
+    // Stage 2: Smooth road+camber BFS (hugs crowned/sloped streets while blocking bumpers/cars/walls)
+    const dirs8 = [
+      [-1, 0], [1, 0], [0, -1], [0, 1],
+      [-1, -1], [1, -1], [-1, 1], [1, 1],
+    ];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      const gx = cur % cols;
+      const gy = (cur - gx) / cols;
+      const curZ = rawZ[cur];
+      for (let d = 0; d < 8; d++) {
+        const nx = gx + dirs8[d][0];
+        const ny = gy + dirs8[d][1];
+        if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+        const nIdx = ny * cols + nx;
+        if (!hasCell[nIdx] || ground[nIdx]) continue;
+        const stepDist = d < 4 ? cellSize : cellSize * 1.414;
+        const dz = rawZ[nIdx] - curZ;
+        const hasObj = objCnt[nIdx] >= 2;
+        const maxUp = hasObj ? (stepDist * 0.04 + 0.02) : (stepDist * 0.065 + 0.03);
+        const maxDn = -(stepDist * 0.09 + 0.05);
+        if (dz > maxUp || dz < maxDn) continue;
+        const cx = minX + (nx + 0.5) * cellSize;
+        const cy = minY + (ny + 0.5) * cellSize;
+        const pZ = plane[0] * cx + plane[1] * cy + plane[2];
+        const maxAbovePlane = hasObj ? 0.10 : 0.25;
+        if (rawZ[nIdx] <= pZ + maxAbovePlane && rawZ[nIdx] >= pZ - 0.50) {
+          ground[nIdx] = 1;
+          queue.push(nIdx);
+        }
+      }
+    }
+
+    // Bridge gaps across parked cars & sparse rings using plane-detrended asymmetric residuals
+    const bridgeR = Math.max(2, Math.min(4, Math.ceil(3.0 / cellSize)));
+    for (let pass = 0; pass < 6; pass++) {
+      let added = 0;
+      for (let gy = 0; gy < rows; gy++) {
+        const cy = minY + (gy + 0.5) * cellSize;
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          if (!hasCell[idx] || ground[idx]) continue;
+          const cx = minX + (gx + 0.5) * cellSize;
+          const pZ = plane[0] * cx + plane[1] * cy + plane[2];
+          const hasObj = objCnt[idx] >= 2;
+          if (rawZ[idx] > pZ + (hasObj ? 0.10 : 0.25) || rawZ[idx] < pZ - 0.50) continue;
+          let sumRes = 0;
+          let nbCnt = 0;
+          for (let oy = -bridgeR; oy <= bridgeR; oy++) {
+            const ny = gy + oy;
+            if (ny < 0 || ny >= rows) continue;
+            const ncy = minY + (ny + 0.5) * cellSize;
+            for (let ox = -bridgeR; ox <= bridgeR; ox++) {
+              const nx = gx + ox;
+              if (nx < 0 || nx >= cols || (ox === 0 && oy === 0)) continue;
+              const nIdx = ny * cols + nx;
+              if (ground[nIdx]) {
+                const ncx = minX + (nx + 0.5) * cellSize;
+                sumRes += rawZ[nIdx] - (plane[0] * ncx + plane[1] * ncy + plane[2]);
+                nbCnt++;
+              }
+            }
+          }
+          if (nbCnt >= 2) {
+            const diff = rawZ[idx] - (pZ + sumRes / nbCnt);
+            const upLim = hasObj ? 0.04 : 0.065;
+            if (diff <= upLim && diff >= -0.14) {
+              ground[idx] = 1;
+              added++;
+            }
+          }
+        }
+      }
+      if (!added) break;
+    }
+
+    // Refine global plane purely from confirmed road cells (up-weighting open road)
+    const confirmedList = [];
+    for (let gy = 0; gy < rows; gy++) {
+      const cy = minY + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const idx = gy * cols + gx;
+        if (!ground[idx]) continue;
+        const cx = minX + (gx + 0.5) * cellSize;
+        const wObj = objCnt[idx] >= 2 ? 0.35 : 1.0;
+        confirmedList.push([cx, cy, rawZ[idx], wObj / (1.0 + 0.025 * Math.hypot(cx, cy))]);
+      }
+    }
+    if (confirmedList.length >= 10) {
+      plane = fitWeightedGroundPlane(confirmedList, plane, 3, 0.08);
+    }
+
+    // Attach sparse distant road cells (r >= 22m only) whose lowest points match the confirmed road plane
+    for (let gy = 0; gy < rows; gy++) {
+      const cy = minY + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const idx = gy * cols + gx;
+        if (!hasCell[idx] || ground[idx]) continue;
+        const cx = minX + (gx + 0.5) * cellSize;
+        if (cx * cx + cy * cy < 484) continue;
+        const pZ = plane[0] * cx + plane[1] * cy + plane[2];
+        const diff = rawZ[idx] - pZ;
+        const upLim = objCnt[idx] >= 2 ? 0.05 : 0.10;
+        if (diff <= upLim && diff >= -0.22) {
+          ground[idx] = 1;
+        }
+      }
+    }
+
+    // Stage 2.5: Multi-scale Local-Neighborhood Interpolation & Upward-Bump ("nhô lên rồi lặn xuống") Rejection
+    const axes4 = [[1, 0], [0, 1], [1, 1], [1, -1]];
+    const resArr = new Float32Array(numCells);
+    for (let gy = 0; gy < rows; gy++) {
+      const cy = minY + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const idx = gy * cols + gx;
+        const cx = minX + (gx + 0.5) * cellSize;
+        resArr[idx] = rawZ[idx] - (plane[0] * cx + plane[1] * cy + plane[2]);
+      }
+    }
+    const passRadii = [2, 3, 4, 4];
+    for (let p = 0; p < passRadii.length; p++) {
+      const R = passRadii[p];
+      const toReject = [];
+      for (let gy = 0; gy < rows; gy++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          if (!ground[idx]) continue;
+          const r0 = resArr[idx];
+          const hasObj = objCnt[idx] >= 2;
+          const bumpLim = hasObj ? 0.035 : 0.055;
+          let rejected = false;
+          // Check A: Linearly interpolate between closest opposite ground neighbors along 4 axes
+          for (let a = 0; a < 4; a++) {
+            const dx = axes4[a][0];
+            const dy = axes4[a][1];
+            let kNeg = 0;
+            let rNeg = 0;
+            let kPos = 0;
+            let rPos = 0;
+            for (let k = 1; k <= R; k++) {
+              const nx = gx - dx * k;
+              const ny = gy - dy * k;
+              if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) break;
+              const nIdx = ny * cols + nx;
+              if (ground[nIdx]) {
+                kNeg = k;
+                rNeg = resArr[nIdx];
+                break;
+              }
+            }
+            for (let k = 1; k <= R; k++) {
+              const nx = gx + dx * k;
+              const ny = gy + dy * k;
+              if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) break;
+              const nIdx = ny * cols + nx;
+              if (ground[nIdx]) {
+                kPos = k;
+                rPos = resArr[nIdx];
+                break;
+              }
+            }
+            if (kNeg > 0 && kPos > 0) {
+              const interpR = (kPos * rNeg + kNeg * rPos) / (kNeg + kPos);
+              const excess = r0 - interpR;
+              if (r0 > rNeg + bumpLim * 0.75 && r0 > rPos + bumpLim * 0.75 && excess > bumpLim) {
+                rejected = true;
+                break;
+              }
+            }
+          }
+          // Check B: Surrounding annulus 30th-percentile reference (catches curbs / multi-cell blobs)
+          if (!rejected) {
+            const ring = [];
+            const rIn = Math.max(1, R - 1);
+            for (let oy = -R; oy <= R; oy++) {
+              const ny = gy + oy;
+              if (ny < 0 || ny >= rows) continue;
+              for (let ox = -R; ox <= R; ox++) {
+                const m = Math.max(Math.abs(ox), Math.abs(oy));
+                if (m < rIn || m > R) continue;
+                const nx = gx + ox;
+                if (nx < 0 || nx >= cols) continue;
+                const nIdx = ny * cols + nx;
+                if (ground[nIdx]) ring.push(resArr[nIdx]);
+              }
+            }
+            if (ring.length >= 5) {
+              ring.sort((a, b) => a - b);
+              const lowRef = ring[Math.floor(ring.length * 0.30)];
+              const ringLim = hasObj ? 0.045 : 0.080;
+              if (r0 - lowRef > ringLim) {
+                rejected = true;
+              }
+            }
+          }
+          if (rejected) toReject.push(idx);
+        }
+      }
+      if (!toReject.length) break;
+      for (let i = 0; i < toReject.length; i++) {
+        ground[toReject[i]] = 0;
+      }
+    }
+
+    // Stage 3: Confirmed open-road cells stay ZERO-blur locked; diffuse plane-detrended residuals across holes
+    let resGrid = new Float32Array(numCells);
+    let filled = new Uint8Array(numCells);
+    const distGrid = new Uint8Array(numCells);
+    distGrid.fill(255);
+    for (let i = 0; i < numCells; i++) {
+      if (ground[i]) {
+        resGrid[i] = resArr[i];
+        filled[i] = 1;
+        distGrid[i] = 0;
+      }
+    }
+
+    const fillPasses = Math.max(8, Math.ceil(12.0 / cellSize));
+    for (let pass = 0; pass < fillPasses; pass++) {
+      const nextRes = resGrid.slice();
+      const nextF = filled.slice();
+      let changed = false;
+      for (let gy = 0; gy < rows; gy++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          if (filled[idx]) continue;
+          let sumW = 0;
+          let sumWR = 0;
+          for (let d = 0; d < 8; d++) {
+            const nx = gx + dirs8[d][0];
+            const ny = gy + dirs8[d][1];
+            if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+            const nIdx = ny * cols + nx;
+            if (filled[nIdx]) {
+              const w = d < 4 ? 1.0 : 0.707;
+              sumW += w;
+              sumWR += w * resGrid[nIdx];
+            }
+          }
+          if (sumW > 0) {
+            nextRes[idx] = sumWR / sumW;
+            nextF[idx] = 1;
+            distGrid[idx] = pass + 1;
+            changed = true;
+          }
+        }
+      }
+      resGrid = nextRes;
+      filled = nextF;
+      if (!changed) break;
+    }
+
+    // Smooth ONLY unconfirmed hole residuals (2 passes) so bridged gaps follow tilted roads smoothly
+    for (let smPass = 0; smPass < 2; smPass++) {
+      const smRes = resGrid.slice();
+      for (let gy = 0; gy < rows; gy++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          if (ground[idx] || !filled[idx]) continue;
+          let sumW = 4.0;
+          let sumWR = 4.0 * resGrid[idx];
+          for (let d = 0; d < 8; d++) {
+            const nx = gx + dirs8[d][0];
+            const ny = gy + dirs8[d][1];
+            if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+            const nIdx = ny * cols + nx;
+            if (!filled[nIdx]) continue;
+            const w = d < 4 ? 1.5 : 0.75;
+            sumW += w;
+            sumWR += w * resGrid[nIdx];
+          }
+          smRes[idx] = sumWR / sumW;
+        }
+      }
+      resGrid = smRes;
+    }
+
+    const gridZ = new Float32Array(numCells);
+    const clampLow = seedZ - 2.5;
+    const clampHigh = seedZ + 1.4;
+    for (let gy = 0; gy < rows; gy++) {
+      const cy = minY + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const idx = gy * cols + gx;
+        const cx = minX + (gx + 0.5) * cellSize;
+        const pZ = Math.max(clampLow, Math.min(clampHigh, plane[0] * cx + plane[1] * cy + plane[2]));
+        if (ground[idx]) {
+          gridZ[idx] = rawZ[idx];
+        } else if (!filled[idx]) {
+          gridZ[idx] = pZ;
+        } else {
+          const estZ = pZ + resGrid[idx];
+          gridZ[idx] = Math.max(clampLow, Math.min(clampHigh, Math.max(pZ - 0.65, Math.min(pZ + 0.45, estZ))));
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      minX,
+      minY,
+      cellSize,
+      cols,
+      rows,
+      gridZ,
+      validMask: ground,
+      distGrid,
+      plane,
+      seedZ,
+      radius: maxRadius,
+    };
+  }
+
+  function getCachedGroundSurface(positions) {
+    if (!positions || positions.length < 60) return { ok: false };
+    if (ArrayBuffer.isView(positions)) {
+      if (groundSurfaceCache.has(positions)) {
+        return groundSurfaceCache.get(positions);
+      }
+      const res = buildGroundSurfaceModel(positions);
+      groundSurfaceCache.set(positions, res);
+      return res;
+    }
+    return buildGroundSurfaceModel(positions);
+  }
+
+  function sampleGroundSurfaceZ(surface, x, y, fallbackZ = -1.73) {
+    if (!surface || !surface.ok) return fallbackZ;
+    const { minX, minY, cellSize, cols, rows, gridZ, plane } = surface;
+    const fx = (x - minX) / cellSize - 0.5;
+    const fy = (y - minY) / cellSize - 0.5;
+    if (fx < 0 || fx > cols - 1 || fy < 0 || fy > rows - 1) {
+      return plane[0] * x + plane[1] * y + plane[2];
+    }
+    const x0 = Math.min(cols - 2, Math.max(0, Math.floor(fx)));
+    const y0 = Math.min(rows - 2, Math.max(0, Math.floor(fy)));
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const z00 = gridZ[y0 * cols + x0];
+    const z10 = gridZ[y0 * cols + x0 + 1];
+    const z01 = gridZ[(y0 + 1) * cols + x0];
+    const z11 = gridZ[(y0 + 1) * cols + x0 + 1];
+    const a = z00 + (z10 - z00) * tx;
+    const b = z01 + (z11 - z01) * tx;
+    return a + (b - a) * ty;
+  }
+
+  function buildGroundSurfaceMeshData(surface, opts = {}) {
+    if (!surface || !surface.ok) {
+      return { positions: new Float32Array(0), colors: new Float32Array(0), alphas: new Float32Array(0), triangleCount: 0 };
+    }
+    const { minX, minY, cellSize, cols, rows, gridZ, plane, radius } = surface;
+    const maxR = Math.max(60, Math.min(radius || 63, Number(opts.maxRadius) || 63));
+    const maxR2 = maxR * maxR;
+    const refZ = plane[2];
+    const zVisualOffset = Number.isFinite(Number(opts.zVisualOffset)) ? Number(opts.zVisualOffset) : 0.0;
+    const fadeStart = 58.0;
+    const fadeSpan = Math.max(1.0, maxR - fadeStart);
+
+    const fadeAtRadius = (r) => {
+      if (r <= fadeStart) return 1.0;
+      if (r >= maxR) return 0.0;
+      return (maxR - r) / fadeSpan;
+    };
+
+    const quads = [];
+    for (let gy = 0; gy < rows - 1; gy++) {
+      const y0 = minY + (gy + 0.5) * cellSize;
+      const y1 = y0 + cellSize;
+      const yc = (y0 + y1) * 0.5;
+      for (let gx = 0; gx < cols - 1; gx++) {
+        const x0 = minX + (gx + 0.5) * cellSize;
+        const x1 = x0 + cellSize;
+        const xc = (x0 + x1) * 0.5;
+        if (xc * xc + yc * yc > maxR2) continue;
+
+        const i00 = gy * cols + gx;
+        const i10 = gy * cols + gx + 1;
+        const i11 = (gy + 1) * cols + gx + 1;
+        const i01 = (gy + 1) * cols + gx;
+
+        quads.push(
+          x0, y0, gridZ[i00], fadeAtRadius(Math.hypot(x0, y0)),
+          x1, y0, gridZ[i10], fadeAtRadius(Math.hypot(x1, y0)),
+          x1, y1, gridZ[i11], fadeAtRadius(Math.hypot(x1, y1)),
+          x0, y1, gridZ[i01], fadeAtRadius(Math.hypot(x0, y1)),
+        );
+      }
+    }
+
+    const numQuads = quads.length / 16;
+    const triPositions = new Float32Array(numQuads * 18);
+    const triColors = new Float32Array(numQuads * 18);
+    const triAlphas = new Float32Array(numQuads * 6);
+
+    const pushVert = (vIdx, vx, vy, vz, va) => {
+      const outIdx = vIdx * 3;
+      triPositions[outIdx] = vx;
+      triPositions[outIdx + 1] = vy;
+      triPositions[outIdx + 2] = vz + zVisualOffset;
+      triAlphas[vIdx] = va;
+      const dz = Math.max(-1.0, Math.min(1.0, (vz - refZ) * 0.8));
+      const shade = Math.max(0.84, Math.min(1.06, 0.96 + dz * 0.10));
+      triColors[outIdx] = shade;
+      triColors[outIdx + 1] = shade;
+      triColors[outIdx + 2] = shade;
+    };
+
+    for (let q = 0; q < numQuads; q++) {
+      const s = q * 16;
+      const v0 = q * 6;
+      pushVert(v0, quads[s], quads[s + 1], quads[s + 2], quads[s + 3]);
+      pushVert(v0 + 1, quads[s + 4], quads[s + 5], quads[s + 6], quads[s + 7]);
+      pushVert(v0 + 2, quads[s + 8], quads[s + 9], quads[s + 10], quads[s + 11]);
+      pushVert(v0 + 3, quads[s], quads[s + 1], quads[s + 2], quads[s + 3]);
+      pushVert(v0 + 4, quads[s + 8], quads[s + 9], quads[s + 10], quads[s + 11]);
+      pushVert(v0 + 5, quads[s + 12], quads[s + 13], quads[s + 14], quads[s + 15]);
+    }
+
+    return {
+      positions: triPositions,
+      colors: triColors,
+      alphas: triAlphas,
+      triangleCount: numQuads * 2,
+    };
+  }
+
+  function computeCuboidGroundPenetration(points, surface, fallbackGroundZ = -1.73, zOffset = 0, toleranceM = 0.03) {
+    const empty = {
+      isSunken: false,
+      severity: 'none',
+      maxSunkM: 0,
+      sunkenCornerCount: 0,
+      sunkenSegments: [],
+      cutSegments: [],
+      sunkenPolys: [],
+      deepestPoint: null,
+      bottomCenter: null,
+    };
+    if (!points || points.length < 9) return empty;
+    const [cx, cy, cz, rx, ry, rz, l, w, h] = points;
+    const hl = Math.abs(Number(l) || 0) * 0.5;
+    const hw = Math.abs(Number(w) || 0) * 0.5;
+    const hh = Math.abs(Number(h) || 0) * 0.5;
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const zOff = Number(zOffset) || 0;
+    const tol = Math.max(0.005, Number(toleranceM) || 0.03);
+    const cornerSigns = [
+      [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+      [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
+    ];
+    const corners = [];
+    const signedH = [];
+    let maxSunkM = 0;
+    let sunkenCornerCount = 0;
+    let deepestPoint = null;
+    let minSigned = Infinity;
+
+    for (let i = 0; i < 8; i++) {
+      const [sx, sy, sz] = cornerSigns[i];
+      const lx = sx * hl;
+      const ly = sy * hw;
+      const lz = sz * hh;
+      const wx = cx + R[0][0] * lx + R[0][1] * ly + R[0][2] * lz;
+      const wy = cy + R[1][0] * lx + R[1][1] * ly + R[1][2] * lz;
+      const wz = cz + R[2][0] * lx + R[2][1] * ly + R[2][2] * lz;
+      corners.push([wx, wy, wz]);
+      const gz = sampleGroundSurfaceZ(surface, wx, wy, fallbackGroundZ) + zOff;
+      const sh = wz - gz;
+      signedH.push(sh);
+      if (sh < -tol) sunkenCornerCount++;
+      if (-sh > maxSunkM) maxSunkM = -sh;
+      if (sh < minSigned) {
+        minSigned = sh;
+        deepestPoint = [wx, wy, wz];
+      }
+    }
+
+    const bottomCenter = [
+      (corners[0][0] + corners[1][0] + corners[2][0] + corners[3][0]) * 0.25,
+      (corners[0][1] + corners[1][1] + corners[2][1] + corners[3][1]) * 0.25,
+      (corners[0][2] + corners[1][2] + corners[2][2] + corners[3][2]) * 0.25,
+    ];
+
+    const isSunken = maxSunkM > tol;
+    if (!isSunken) {
+      return { ...empty, deepestPoint, bottomCenter };
+    }
+    const severity = maxSunkM > 0.12 ? 'deep' : 'warn';
+    const lerpPt = (pA, pB, t) => [
+      pA[0] + (pB[0] - pA[0]) * t,
+      pA[1] + (pB[1] - pA[1]) * t,
+      pA[2] + (pB[2] - pA[2]) * t,
+    ];
+
+    // Clip all 12 cuboid edges against ground (signedH <= 0)
+    const sunkenSegments = [];
+    for (let i = 0; i < BOX_EDGES.length; i++) {
+      const [ia, ib] = BOX_EDGES[i];
+      const hA = signedH[ia];
+      const hB = signedH[ib];
+      const pA = corners[ia];
+      const pB = corners[ib];
+      if (hA <= 0 && hB <= 0) {
+        sunkenSegments.push([pA, pB]);
+      } else if ((hA < 0) !== (hB < 0) && Math.abs(hA - hB) > 1e-9) {
+        const t = hA / (hA - hB);
+        const pCut = lerpPt(pA, pB, t);
+        sunkenSegments.push(hA < 0 ? [pA, pCut] : [pCut, pB]);
+      }
+    }
+
+    // Sutherland-Hodgman clip bottom + 4 side faces against h <= 0, plus ground waterline segments
+    const clipFacePoly = (idxList) => {
+      const n = idxList.length;
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        const ia = idxList[i];
+        const ib = idxList[(i + 1) % n];
+        const pA = corners[ia];
+        const pB = corners[ib];
+        const hA = signedH[ia];
+        const hB = signedH[ib];
+        const inA = hA <= 0;
+        const inB = hB <= 0;
+        if (inA && inB) {
+          out.push(pB);
+        } else if (inA && !inB && Math.abs(hA - hB) > 1e-9) {
+          out.push(lerpPt(pA, pB, hA / (hA - hB)));
+        } else if (!inA && inB && Math.abs(hA - hB) > 1e-9) {
+          out.push(lerpPt(pA, pB, hA / (hA - hB)));
+          out.push(pB);
+        }
+      }
+      return out;
+    };
+
+    const sunkenPolys = [];
+    const cutSegments = [];
+    const botPoly = clipFacePoly([0, 1, 2, 3]);
+    if (botPoly.length >= 3) sunkenPolys.push(botPoly);
+
+    const sideFaces = [
+      [0, 1, 5, 4],
+      [1, 2, 6, 5],
+      [2, 3, 7, 6],
+      [3, 0, 4, 7],
+    ];
+    for (let f = 0; f < sideFaces.length; f++) {
+      const fIdx = sideFaces[f];
+      const poly = clipFacePoly(fIdx);
+      if (poly.length >= 3) sunkenPolys.push(poly);
+      const crossings = [];
+      for (let i = 0; i < 4; i++) {
+        const ia = fIdx[i];
+        const ib = fIdx[(i + 1) % 4];
+        const hA = signedH[ia];
+        const hB = signedH[ib];
+        if ((hA < 0) !== (hB < 0) && Math.abs(hA - hB) > 1e-9) {
+          crossings.push(lerpPt(corners[ia], corners[ib], hA / (hA - hB)));
+        }
+      }
+      if (crossings.length === 2) {
+        cutSegments.push([crossings[0], crossings[1]]);
+      }
+    }
+
+    return {
+      isSunken,
+      severity,
+      maxSunkM,
+      sunkenCornerCount,
+      sunkenSegments,
+      cutSegments,
+      sunkenPolys,
+      deepestPoint,
+      bottomCenter,
+    };
+  }
+
+  function estimateGroundZ(positions) {
+    if (!positions || positions.length < 3) return -1.73;
+    const surf = getCachedGroundSurface(positions);
+    if (surf && surf.ok) {
+      return sampleGroundSurfaceZ(surf, 0, 0, -1.73);
+    }
+    const count = Math.floor(positions.length / 3);
+    const step = Math.max(1, Math.floor(count / 5000));
+    const nearZs = [];
+    const allZs = [];
+    for (let i = 0; i < count; i += step) {
+      const i3 = i * 3;
+      const x = positions[i3];
+      const y = positions[i3 + 1];
+      const z = positions[i3 + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      allZs.push(z);
+      const r2 = x * x + y * y;
+      if (r2 >= 4 && r2 <= 900) nearZs.push(z);
+    }
+    const zs = nearZs.length >= 100 ? nearZs : allZs;
+    if (!zs.length) return -1.73;
+    zs.sort((a, b) => a - b);
+    return zs[Math.floor(zs.length * 0.05)];
+  }
+
+  // ---- 3D Camera Screen Projection (Column-major Three.js 4x4 matrices) ----
+
+  function applyMat4Point(m, x, y, z) {
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    const invW = Math.abs(w) > 1e-12 ? 1.0 / w : 1.0;
+    return [
+      (m[0] * x + m[4] * y + m[8] * z + m[12]) * invW,
+      (m[1] * x + m[5] * y + m[9] * z + m[13]) * invW,
+      (m[2] * x + m[6] * y + m[10] * z + m[14]) * invW,
+    ];
+  }
+
+  function projectWorldToScreen(viewMatrixElements, projMatrixElements, width, height, wx, wy, wz, nearZ = 0.05) {
+    if (!viewMatrixElements || !projMatrixElements || width <= 0 || height <= 0) return null;
+    const vx = viewMatrixElements[0] * wx + viewMatrixElements[4] * wy + viewMatrixElements[8] * wz + viewMatrixElements[12];
+    const vy = viewMatrixElements[1] * wx + viewMatrixElements[5] * wy + viewMatrixElements[9] * wz + viewMatrixElements[13];
+    const vz = viewMatrixElements[2] * wx + viewMatrixElements[6] * wy + viewMatrixElements[10] * wz + viewMatrixElements[14];
+    const vw = viewMatrixElements[3] * wx + viewMatrixElements[7] * wy + viewMatrixElements[11] * wz + viewMatrixElements[15];
+    // For perspective cameras, view-space -Z is forward (vz <= -nearZ). Orthographic may have any z; use clip w.
+    const isOrtho = projMatrixElements[15] === 1 && projMatrixElements[11] === 0;
+    if (!isOrtho && vz > -nearZ) return null;
+
+    const cw = projMatrixElements[3] * vx + projMatrixElements[7] * vy + projMatrixElements[11] * vz + projMatrixElements[15] * vw;
+    if (Math.abs(cw) < 1e-10) return null;
+    const ndcX = (projMatrixElements[0] * vx + projMatrixElements[4] * vy + projMatrixElements[8] * vz + projMatrixElements[12] * vw) / cw;
+    const ndcY = (projMatrixElements[1] * vx + projMatrixElements[5] * vy + projMatrixElements[9] * vz + projMatrixElements[13] * vw) / cw;
+    const ndcZ = (projMatrixElements[2] * vx + projMatrixElements[6] * vy + projMatrixElements[10] * vz + projMatrixElements[14] * vw) / cw;
+    if (ndcZ < -1.05 || ndcZ > 1.05) return null;
+    return [
+      (ndcX * 0.5 + 0.5) * width,
+      (-ndcY * 0.5 + 0.5) * height,
+      isOrtho ? Math.abs(vz) : -vz,
+    ];
+  }
+
+  function clipSegmentNearPlane(viewMatrixElements, projMatrixElements, width, height, pA, pB, nearZ = 0.08) {
+    if (!viewMatrixElements || !projMatrixElements || width <= 0 || height <= 0) return null;
+    const isOrtho = projMatrixElements[15] === 1 && projMatrixElements[11] === 0;
+    const toView = (p) => [
+      viewMatrixElements[0] * p[0] + viewMatrixElements[4] * p[1] + viewMatrixElements[8] * p[2] + viewMatrixElements[12],
+      viewMatrixElements[1] * p[0] + viewMatrixElements[5] * p[1] + viewMatrixElements[9] * p[2] + viewMatrixElements[13],
+      viewMatrixElements[2] * p[0] + viewMatrixElements[6] * p[1] + viewMatrixElements[10] * p[2] + viewMatrixElements[14],
+    ];
+    let va = toView(pA);
+    let vb = toView(pB);
+
+    if (!isOrtho) {
+      const limit = -nearZ;
+      const aIn = va[2] <= limit;
+      const bIn = vb[2] <= limit;
+      if (!aIn && !bIn) return null;
+      if (!aIn && bIn) {
+        const t = (limit - va[2]) / (vb[2] - va[2]);
+        va = [va[0] + t * (vb[0] - va[0]), va[1] + t * (vb[1] - va[1]), limit];
+      } else if (aIn && !bIn) {
+        const t = (limit - vb[2]) / (va[2] - vb[2]);
+        vb = [vb[0] + t * (va[0] - vb[0]), vb[1] + t * (va[1] - vb[1]), limit];
+      }
+    }
+
+    const viewToScreen = (v) => {
+      const cw = projMatrixElements[3] * v[0] + projMatrixElements[7] * v[1] + projMatrixElements[11] * v[2] + projMatrixElements[15];
+      if (Math.abs(cw) < 1e-10) return null;
+      const nx = (projMatrixElements[0] * v[0] + projMatrixElements[4] * v[1] + projMatrixElements[8] * v[2] + projMatrixElements[12]) / cw;
+      const ny = (projMatrixElements[1] * v[0] + projMatrixElements[5] * v[1] + projMatrixElements[9] * v[2] + projMatrixElements[13]) / cw;
+      return [(nx * 0.5 + 0.5) * width, (-ny * 0.5 + 0.5) * height];
+    };
+    const sa = viewToScreen(va);
+    const sb = viewToScreen(vb);
+    if (!sa || !sb) return null;
+    return [sa[0], sa[1], sb[0], sb[1]];
+  }
+
+  // ---- OBB Point Cloud Highlight Math (matches pointHighlight.ts) ----
+
+  function normalizeBaseColors(rawColors) {
+    const out = new Float32Array(rawColors.length);
+    let maxVal = 0;
+    for (let i = 0; i < rawColors.length; i++) {
+      const v = Number.isFinite(rawColors[i]) ? rawColors[i] : 0;
+      if (v > maxVal) maxVal = v;
+    }
+    const scale = maxVal > 1.001 ? 1.0 / 255.0 : 1.0;
+    for (let i = 0; i < rawColors.length; i++) {
+      const v = Number.isFinite(rawColors[i]) ? rawColors[i] * scale : 1.0;
+      out[i] = Math.min(1.0, Math.max(0.0, v));
+    }
+    return out;
+  }
+
+  function hexToRgb01(hex) {
+    const clean = String(hex || '#00ff88').replace('#', '').trim();
+    if (clean.length === 3) {
+      return [
+        parseInt(clean[0] + clean[0], 16) / 255,
+        parseInt(clean[1] + clean[1], 16) / 255,
+        parseInt(clean[2] + clean[2], 16) / 255,
+      ];
+    }
+    if (clean.length === 6) {
+      const r = parseInt(clean.slice(0, 2), 16) / 255;
+      const g = parseInt(clean.slice(2, 4), 16) / 255;
+      const b = parseInt(clean.slice(4, 6), 16) / 255;
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return [r, g, b];
+    }
+    return [0.0, 1.0, 0.533];
+  }
+
+  function rgbToHsl(r, g, b) {
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const l = (max + min) * 0.5;
+    if (max === min) return [0, 0, l];
+    const d = max - min;
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    let h = 0;
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    return [h / 6, s, l];
+  }
+
+  function hue2rgb(p, q, t) {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  }
+
+  function hslToRgb(h, s, l) {
+    if (s === 0) return [l, l, l];
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    return [hue2rgb(p, q, h + 1 / 3), hue2rgb(p, q, h), hue2rgb(p, q, h - 1 / 3)];
+  }
+
+  function boostHighlightColor(hexColor, selected, brightness = 1.0) {
+    const bri = Math.max(0.4, Math.min(2.2, Number(brightness) || 1.0));
+    const [r0, g0, b0] = hexToRgb01(hexColor);
+    const [h, s, l] = rgbToHsl(r0, g0, b0);
+    if (selected) {
+      let [r, g, b] = hslToRgb(h, Math.max(s, 0.88), Math.max(l, 0.62));
+      const mix = Math.min(0.75, 0.30 + 0.20 * bri);
+      const gain = Math.max(0.78, Math.min(1.0, 0.72 + 0.14 * bri));
+      r = (r + (1.0 - r) * mix) * gain;
+      g = (g + (0.99 - g) * mix) * gain;
+      b = (b + (0.86 - b) * mix) * gain;
+      return [Math.min(1.0, r), Math.min(1.0, g), Math.min(1.0, b)];
+    }
+    let [r, g, b] = hslToRgb(h, Math.max(s, 0.82), Math.min(0.58, Math.max(l, 0.48)));
+    const scale = Math.min(0.88, 0.38 + 0.22 * bri);
+    r = (r + (1.0 - r) * 0.15) * scale;
+    g = (g + (1.0 - g) * 0.15) * scale;
+    b = (b + (1.0 - b) * 0.15) * scale;
+    return [Math.min(1.0, r), Math.min(1.0, g), Math.min(1.0, b)];
+  }
+
+  function eulerXYZMatrix(rx, ry, rz) {
+    const cx = Math.cos(rx);
+    const sx = Math.sin(rx);
+    const cy = Math.cos(ry);
+    const sy = Math.sin(ry);
+    const cz = Math.cos(rz);
+    const sz = Math.sin(rz);
+
+    const ae = cx * cz;
+    const af = cx * sz;
+    const be = sx * cz;
+    const bf = sx * sz;
+
+    return [
+      [cy * cz, -cy * sz, sy],
+      [af + be * sy, ae - bf * sy, -sx * cy],
+      [bf - ae * sy, be + af * sy, cx * cy],
+    ];
+  }
+
+  function computeCuboidPointHighlights(positions, baseColors, outBaseColors, cuboids, brightness = 1.0) {
+    if (!cuboids || cuboids.length === 0) {
+      if (outBaseColors && baseColors) {
+        outBaseColors.set(baseColors);
+      } else if (outBaseColors) {
+        outBaseColors.fill(1.0);
+      }
+      return {
+        insidePositions: new Float32Array(0),
+        insideColors: new Float32Array(0),
+        selectedPositions: new Float32Array(0),
+        selectedColors: new Float32Array(0),
+      };
+    }
+
+    const ordered = [...cuboids].sort((a, b) => Number(Boolean(a.selected)) - Number(Boolean(b.selected)));
+    const prepared = ordered.map((cb) => {
+      const R = eulerXYZMatrix(cb.rx || 0, cb.ry || 0, cb.rz || 0);
+      const hx = Math.abs(cb.sx) * 0.5 + 1e-4;
+      const hy = Math.abs(cb.sy) * 0.5 + 1e-4;
+      const hz = Math.abs(cb.sz) * 0.5 + 1e-4;
+      const r00 = R[0][0]; const r01 = R[1][0]; const r02 = R[2][0];
+      const r10 = R[0][1]; const r11 = R[1][1]; const r12 = R[2][1];
+      const r20 = R[0][2]; const r21 = R[1][2]; const r22 = R[2][2];
+      return {
+        cx: cb.cx,
+        cy: cb.cy,
+        cz: cb.cz,
+        r00, r01, r02,
+        r10, r11, r12,
+        r20, r21, r22,
+        hx, hy, hz,
+        ax: Math.abs(R[0][0]) * hx + Math.abs(R[0][1]) * hy + Math.abs(R[0][2]) * hz,
+        ay: Math.abs(R[1][0]) * hx + Math.abs(R[1][1]) * hy + Math.abs(R[1][2]) * hz,
+        az: Math.abs(R[2][0]) * hx + Math.abs(R[2][1]) * hy + Math.abs(R[2][2]) * hz,
+        selected: Boolean(cb.selected),
+        rgb: boostHighlightColor(cb.color, Boolean(cb.selected), brightness),
+      };
+    });
+
+    const insidePositions = [];
+    const insideColors = [];
+    const selectedPositions = [];
+    const selectedColors = [];
+    const numPoints = Math.floor(positions.length / 3);
+    const numCuboids = prepared.length;
+
+    for (let i = 0; i < numPoints; i++) {
+      const i3 = i * 3;
+      const px = positions[i3];
+      const py = positions[i3 + 1];
+      const pz = positions[i3 + 2];
+
+      let matched = null;
+      for (let cIdx = numCuboids - 1; cIdx >= 0; cIdx--) {
+        const cb = prepared[cIdx];
+        const dx = px - cb.cx;
+        if (Math.abs(dx) > cb.ax) continue;
+        const dy = py - cb.cy;
+        if (Math.abs(dy) > cb.ay) continue;
+        const dz = pz - cb.cz;
+        if (Math.abs(dz) > cb.az) continue;
+
+        const lx = cb.r00 * dx + cb.r01 * dy + cb.r02 * dz;
+        if (Math.abs(lx) > cb.hx) continue;
+        const ly = cb.r10 * dx + cb.r11 * dy + cb.r12 * dz;
+        if (Math.abs(ly) > cb.hy) continue;
+        const lz = cb.r20 * dx + cb.r21 * dy + cb.r22 * dz;
+        if (Math.abs(lz) > cb.hz) continue;
+
+        matched = cb;
+        break;
+      }
+
+      if (matched === null) {
+        outBaseColors[i3] = baseColors ? baseColors[i3] : 1.0;
+        outBaseColors[i3 + 1] = baseColors ? baseColors[i3 + 1] : 1.0;
+        outBaseColors[i3 + 2] = baseColors ? baseColors[i3 + 2] : 1.0;
+      } else {
+        const [r, g, b] = matched.rgb;
+        outBaseColors[i3] = r;
+        outBaseColors[i3 + 1] = g;
+        outBaseColors[i3 + 2] = b;
+        if (matched.selected) {
+          selectedPositions.push(px, py, pz);
+          selectedColors.push(r, g, b);
+        } else {
+          insidePositions.push(px, py, pz);
+          insideColors.push(r, g, b);
+        }
+      }
+    }
+
+    return {
+      insidePositions: new Float32Array(insidePositions),
+      insideColors: new Float32Array(insideColors),
+      selectedPositions: new Float32Array(selectedPositions),
+      selectedColors: new Float32Array(selectedColors),
+    };
+  }
+
+  function computePointBrightnessTiers(baseBrightness, highlightBoxPoints = true) {
+    const bri = Math.max(0.4, Math.min(2.2, Number(baseBrightness) || 1.0));
+    if (!highlightBoxPoints) {
+      return {
+        outside: Number(bri.toFixed(4)),
+        inside: Number(bri.toFixed(4)),
+        selected: Number(bri.toFixed(4)),
+        baseLift: bri > 1.0 ? Number(((bri - 1.0) * 0.08).toFixed(4)) : 0,
+      };
+    }
+    return {
+      outside: Number((bri * 0.78).toFixed(4)),
+      inside: Number(Math.min(2.4, bri * 1.32 + 0.12).toFixed(4)),
+      selected: Number(Math.min(3.0, bri * 1.72 + 0.24).toFixed(4)),
+      baseLift: 0,
+    };
+  }
+
+  function computeSinglePassPointHighlights(positions, baseColors, outBaseColors, outBoost, cuboids) {
+    const numPoints = Math.floor((positions ? positions.length : 0) / 3);
+    if (!cuboids || cuboids.length === 0) {
+      if (outBaseColors && baseColors) outBaseColors.set(baseColors);
+      else if (outBaseColors) outBaseColors.fill(1.0);
+      if (outBoost) outBoost.fill(0);
+      return { insideCount: 0, selectedCount: 0 };
+    }
+
+    const ordered = [...cuboids].sort((a, b) => Number(Boolean(a.selected)) - Number(Boolean(b.selected)));
+    const prepared = ordered.map((cb) => {
+      const R = eulerXYZMatrix(cb.rx || 0, cb.ry || 0, cb.rz || 0);
+      const hx = Math.abs(cb.sx) * 0.5 + 1e-4;
+      const hy = Math.abs(cb.sy) * 0.5 + 1e-4;
+      const hz = Math.abs(cb.sz) * 0.5 + 1e-4;
+      return {
+        cx: cb.cx,
+        cy: cb.cy,
+        cz: cb.cz,
+        r00: R[0][0], r01: R[1][0], r02: R[2][0],
+        r10: R[0][1], r11: R[1][1], r12: R[2][1],
+        r20: R[0][2], r21: R[1][2], r22: R[2][2],
+        hx, hy, hz,
+        ax: Math.abs(R[0][0]) * hx + Math.abs(R[0][1]) * hy + Math.abs(R[0][2]) * hz,
+        ay: Math.abs(R[1][0]) * hx + Math.abs(R[1][1]) * hy + Math.abs(R[1][2]) * hz,
+        az: Math.abs(R[2][0]) * hx + Math.abs(R[2][1]) * hy + Math.abs(R[2][2]) * hz,
+        selected: Boolean(cb.selected),
+        rgb: boostHighlightColor(cb.color, Boolean(cb.selected), 1.35),
+      };
+    });
+
+    const numCuboids = prepared.length;
+    let insideCount = 0;
+    let selectedCount = 0;
+
+    for (let i = 0; i < numPoints; i++) {
+      const i3 = i * 3;
+      const px = positions[i3];
+      const py = positions[i3 + 1];
+      const pz = positions[i3 + 2];
+
+      let matched = null;
+      for (let cIdx = numCuboids - 1; cIdx >= 0; cIdx--) {
+        const cb = prepared[cIdx];
+        const dx = px - cb.cx;
+        if (Math.abs(dx) > cb.ax) continue;
+        const dy = py - cb.cy;
+        if (Math.abs(dy) > cb.ay) continue;
+        const dz = pz - cb.cz;
+        if (Math.abs(dz) > cb.az) continue;
+
+        const lx = cb.r00 * dx + cb.r01 * dy + cb.r02 * dz;
+        if (Math.abs(lx) > cb.hx) continue;
+        const ly = cb.r10 * dx + cb.r11 * dy + cb.r12 * dz;
+        if (Math.abs(ly) > cb.hy) continue;
+        const lz = cb.r20 * dx + cb.r21 * dy + cb.r22 * dz;
+        if (Math.abs(lz) > cb.hz) continue;
+
+        matched = cb;
+        break;
+      }
+
+      if (matched === null) {
+        if (outBaseColors) {
+          outBaseColors[i3] = baseColors ? baseColors[i3] : 1.0;
+          outBaseColors[i3 + 1] = baseColors ? baseColors[i3 + 1] : 1.0;
+          outBaseColors[i3 + 2] = baseColors ? baseColors[i3 + 2] : 1.0;
+        }
+        if (outBoost) outBoost[i] = 0.0;
+      } else {
+        const [r, g, b] = matched.rgb;
+        if (outBaseColors) {
+          outBaseColors[i3] = r;
+          outBaseColors[i3 + 1] = g;
+          outBaseColors[i3 + 2] = b;
+        }
+        if (matched.selected) {
+          if (outBoost) outBoost[i] = 2.0;
+          selectedCount++;
+        } else {
+          if (outBoost) outBoost[i] = 1.0;
+          insideCount++;
+        }
+      }
+    }
+
+    return { insideCount, selectedCount };
+  }
+
+  // ---- Calibration Parser (exact port of camera_verifier.py) ----
+
+  function invertRigid4x4(t) {
+    const r = [
+      [t[0][0], t[1][0], t[2][0]],
+      [t[0][1], t[1][1], t[2][1]],
+      [t[0][2], t[1][2], t[2][2]],
+    ];
+    const p = [0, 1, 2].map((i) => -(r[i][0] * t[0][3] + r[i][1] * t[1][3] + r[i][2] * t[2][3]));
+    return [
+      [r[0][0], r[0][1], r[0][2], p[0]],
+      [r[1][0], r[1][1], r[1][2], p[1]],
+      [r[2][0], r[2][1], r[2][2], p[2]],
+      [0.0, 0.0, 0.0, 1.0],
+    ];
+  }
+
+  function computeMaxRadius2(dist, searchTo = 1e4) {
+    const k1 = dist[0] || 0;
+    const k2 = dist[1] || 0;
+    const k3 = dist[4] || 0;
+    const slope = (r2) => 1.0 + 3.0 * k1 * r2 + 5.0 * k2 * (r2 ** 2) + 7.0 * k3 * (r2 ** 3);
+    const qa = 21.0 * k3;
+    const qb = 10.0 * k2;
+    const qc = 3.0 * k1;
+    let crit = [];
+    if (qa !== 0) {
+      const disc = qb * qb - 4.0 * qa * qc;
+      if (disc >= 0) {
+        crit = [(-qb - Math.sqrt(disc)) / (2.0 * qa), (-qb + Math.sqrt(disc)) / (2.0 * qa)];
+      }
+    } else if (qb !== 0) {
+      crit = [-qc / qb];
+    }
+    const endsSet = new Set([searchTo]);
+    crit.forEach((c) => {
+      if (c > 0 && c < searchTo) endsSet.add(c);
+    });
+    const ends = Array.from(endsSet).sort((a, b) => a - b);
+    let lo = 0.0;
+    for (const hiOrig of ends) {
+      let hi = hiOrig;
+      if (slope(hi) <= 1e-12) {
+        for (let iter = 0; iter < 100; iter++) {
+          const mid = (lo + hi) * 0.5;
+          if (slope(mid) > 1e-12) lo = mid;
+          else hi = mid;
+        }
+        return lo;
+      }
+      lo = hi;
+    }
+    return null; // Infinity (no cutoff)
+  }
+
+  function normalizeCamerasDict(obj) {
+    if (!obj || typeof obj !== 'object') return null;
+    // Case 1: pre-parsed { cameras: { cam01: { T, K, D, size, r2max } } } or direct { cam01: { T, K, ... } }
+    const direct = obj.cameras && typeof obj.cameras === 'object' ? obj.cameras : obj;
+    const firstKey = Object.keys(direct).find((k) => /^cam\d+/i.test(k));
+    if (firstKey && direct[firstKey] && Array.isArray(direct[firstKey].T) && Array.isArray(direct[firstKey].K)) {
+      const out = {};
+      for (const [k, v] of Object.entries(direct)) {
+        out[k.toLowerCase()] = {
+          T: v.T,
+          K: v.K,
+          D: v.D || [0, 0, 0, 0, 0],
+          size: v.size || [1920, 1020],
+          r2max: v.r2max === undefined ? null : v.r2max,
+        };
+      }
+      return out;
+    }
+    // Case 2: raw VinFast calib.json { meta_info: { image_size }, calib: { cam01: { cam_intrinsic, cam_to_velo, distortion } } }
+    if (obj.calib && typeof obj.calib === 'object') {
+      const size = (obj.meta_info && Array.isArray(obj.meta_info.image_size) && obj.meta_info.image_size) || [1920, 1020];
+      const out = {};
+      for (const [camName, cal] of Object.entries(obj.calib)) {
+        if (!cal || !cal.cam_to_velo || !cal.cam_intrinsic) continue;
+        const dist = [...(cal.distortion || [0, 0, 0, 0, 0]), 0, 0, 0, 0, 0].slice(0, 5);
+        out[camName.toLowerCase()] = {
+          T: invertRigid4x4(cal.cam_to_velo),
+          K: cal.cam_intrinsic,
+          D: dist,
+          size: [Number(size[0]) || 1920, Number(size[1]) || 1020],
+          r2max: computeMaxRadius2(dist),
+        };
+      }
+      return Object.keys(out).length ? out : null;
+    }
+    return null;
+  }
+
+  function parseRawCalibJson(jsonObj) {
+    if (!jsonObj || typeof jsonObj !== 'object') return null;
+    const single = normalizeCamerasDict(jsonObj);
+    if (single) {
+      const seq = jsonObj.seq !== undefined ? String(Number(jsonObj.seq)) : null;
+      return {
+        defaultCameras: single,
+        bySeq: seq ? { [seq]: single } : {},
+      };
+    }
+    const seqSource = jsonObj.sequences && typeof jsonObj.sequences === 'object' ? jsonObj.sequences : jsonObj;
+    const bySeq = {};
+    let defaultCameras = null;
+    for (const [k, val] of Object.entries(seqSource)) {
+      const m = String(k).match(/(\d+)/);
+      if (!m) continue;
+      const cams = normalizeCamerasDict(val);
+      if (cams) {
+        const seqKey = String(Number(m[1]));
+        bySeq[seqKey] = cams;
+        if (!defaultCameras) defaultCameras = cams;
+      }
+    }
+    if (!defaultCameras && Object.keys(bySeq).length === 0) return null;
+    return { defaultCameras, bySeq };
+  }
+
+  // ---- 3D -> 2D Camera Projection (exact port of projection3d.ts) ----
+
+  function extractCameraKey(text) {
+    if (!text) return null;
+    const m = String(text).match(/(cam\d+)/i);
+    return m ? m[1].toLowerCase() : null;
+  }
+
+  function worldToCamPoint(pt, T) {
+    return [
+      T[0][0] * pt[0] + T[0][1] * pt[1] + T[0][2] * pt[2] + T[0][3],
+      T[1][0] * pt[0] + T[1][1] * pt[1] + T[1][2] * pt[2] + T[1][3],
+      T[2][0] * pt[0] + T[2][1] * pt[1] + T[2][2] * pt[2] + T[2][3],
+    ];
+  }
+
+  function projectCamPoint(camPt, cam, scaleX, scaleY) {
+    const [xc, yc, zc] = camPt;
+    if (zc < MIN_DEPTH_M) return null;
+    const a = xc / zc;
+    const b = yc / zc;
+    const r2 = a * a + b * b;
+    if (cam.r2max !== null && cam.r2max !== undefined && r2 > cam.r2max) return null;
+
+    const D = cam.D || [];
+    const k1 = D[0] || 0;
+    const k2 = D[1] || 0;
+    const p1 = D[2] || 0;
+    const p2 = D[3] || 0;
+    const k3 = D[4] || 0;
+    const radial = 1.0 + k1 * r2 + k2 * r2 * r2 + k3 * r2 * r2 * r2;
+    const ad = a * radial + 2.0 * p1 * a * b + p2 * (r2 + 2.0 * a * a);
+    const bd = b * radial + p1 * (r2 + 2.0 * b * b) + 2.0 * p2 * a * b;
+    const K = cam.K;
+    const u = K[0][0] * ad + K[0][1] * bd + K[0][2];
+    const v = K[1][1] * bd + K[1][2];
+    return [u * scaleX, v * scaleY];
+  }
+
+  function projectEdgePolylines(pA, pB, cam, scaleX, scaleY) {
+    const pieces = [];
+    let line = [];
+    for (let s = 0; s <= EDGE_STEPS; s++) {
+      const f = s / EDGE_STEPS;
+      const pt = [
+        pA[0] + f * (pB[0] - pA[0]),
+        pA[1] + f * (pB[1] - pA[1]),
+        pA[2] + f * (pB[2] - pA[2]),
+      ];
+      const uv = projectCamPoint(pt, cam, scaleX, scaleY);
+      if (uv === null) {
+        if (line.length > 1) pieces.push(line);
+        line = [];
+      } else {
+        line.push(uv);
+      }
+    }
+    if (line.length > 1) pieces.push(line);
+    return pieces;
+  }
+
+  function clipSegment2D(x0, y0, x1, y1, w, h) {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    let t0 = 0.0;
+    let t1 = 1.0;
+    const checks = [[-dx, x0], [dx, w - x0], [-dy, y0], [dy, h - y0]];
+    for (const [p, q] of checks) {
+      if (Math.abs(p) < 1e-12) {
+        if (q < 0) return null;
+      } else {
+        const r = q / p;
+        if (p < 0) {
+          if (r > t1) return null;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return null;
+          if (r < t1) t1 = r;
+        }
+      }
+    }
+    return [x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy];
+  }
+
+  function hexToRgba(hex, alpha) {
+    const clean = String(hex || '#52c41a').replace('#', '');
+    if (clean.length !== 6) return `rgba(250, 173, 20, ${alpha})`;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return `rgba(250, 173, 20, ${alpha})`;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function drawProjectedCuboidsOnCanvas(ctx, canvasWidth, canvasHeight, cam, cuboids, mode, compact = false, options = {}) {
+    if (!cam || mode === 'off' || !cuboids || cuboids.length === 0 || canvasWidth <= 0 || canvasHeight <= 0) {
+      return [];
+    }
+    const showDistance = options.showDistanceToEgo !== false;
+    const outOfRangeM = Number(options.highlightOutOfRangeM || 0);
+    const srcW = Math.max(1, (cam.size && cam.size[0]) || canvasWidth);
+    const srcH = Math.max(1, (cam.size && cam.size[1]) || canvasHeight);
+    const scaleX = canvasWidth / srcW;
+    const scaleY = canvasHeight / srcH;
+
+    const prepared = [];
+    for (const item of cuboids) {
+      const pts = item.points;
+      if (!pts || pts.length < 9) continue;
+      const [cx, cy, cz, rx, ry, rz, l, w, h] = pts;
+      if (l <= 0 || w <= 0 || h <= 0) continue;
+
+      const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+      const hl = l * 0.5;
+      const hw = w * 0.5;
+      const hh = h * 0.5;
+
+      const localCorners = [
+        [hl, -hw, -hh], [hl, hw, -hh], [-hl, hw, -hh], [-hl, -hw, -hh],
+        [hl, -hw, hh], [hl, hw, hh], [-hl, hw, hh], [-hl, -hw, hh],
+      ];
+      const camCorners = localCorners.map(([lx, ly, lz]) => worldToCamPoint([
+        cx + R[0][0] * lx + R[0][1] * ly + R[0][2] * lz,
+        cy + R[1][0] * lx + R[1][1] * ly + R[1][2] * lz,
+        cz + R[2][0] * lx + R[2][1] * ly + R[2][2] * lz,
+      ], cam.T));
+      if (Math.max(...camCorners.map((c) => c[2])) < MIN_DEPTH_M) continue;
+
+      const tipLen = Math.min(0.85, hl * 0.45);
+      const camFrontCenter = worldToCamPoint([cx + R[0][0] * hl, cy + R[1][0] * hl, cz + R[2][0] * hl], cam.T);
+      const camTip = worldToCamPoint([cx + R[0][0] * (hl + tipLen), cy + R[1][0] * (hl + tipLen), cz + R[2][0] * (hl + tipLen)], cam.T);
+
+      const margin = 0.5;
+      let seen = false;
+      let inside = false;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const [i, j] of BOX_EDGES) {
+        const pieces = projectEdgePolylines(camCorners[i], camCorners[j], cam, scaleX, scaleY);
+        for (const poly of pieces) {
+          for (let k = 0; k < poly.length; k++) {
+            const [u, v] = poly[k];
+            if (u >= -margin * canvasWidth && u <= (1 + margin) * canvasWidth && v >= -margin * canvasHeight && v <= (1 + margin) * canvasHeight) seen = true;
+            if (u >= 0 && u < canvasWidth && v >= 0 && v < canvasHeight) inside = true;
+            if (k > 0) {
+              const seg = clipSegment2D(poly[k - 1][0], poly[k - 1][1], u, v, canvasWidth, canvasHeight);
+              if (seg) {
+                minX = Math.min(minX, seg[0], seg[2]);
+                minY = Math.min(minY, seg[1], seg[3]);
+                maxX = Math.max(maxX, seg[0], seg[2]);
+                maxY = Math.max(maxY, seg[1], seg[3]);
+              }
+            }
+          }
+        }
+      }
+      if (!seen || !inside || !Number.isFinite(minX)) continue;
+      if ((maxX - minX) < 6 || (maxY - minY) < 6) continue;
+
+      const centerCam = worldToCamPoint([cx, cy, cz], cam.T);
+      prepared.push({
+        item,
+        centerDepth: centerCam[2],
+        rangeM: Math.hypot(cx, cy),
+        camCorners,
+        camTip,
+        camFrontCenter,
+        minX,
+        minY,
+        maxX,
+        maxY,
+      });
+    }
+
+    prepared.sort((a, b) => {
+      const prioA = (a.item.isLive ? 2 : 0) + (a.item.isActive ? 1 : 0);
+      const prioB = (b.item.isLive ? 2 : 0) + (b.item.isActive ? 1 : 0);
+      if (prioA !== prioB) return prioA - prioB;
+      return b.centerDepth - a.centerDepth;
+    });
+
+    const hitBoxes = [];
+    const lwBase = compact ? 1.5 : 2.0;
+
+    ctx.save();
+    for (const p of prepared) {
+      const { item } = p;
+      const baseColor = item.isLive ? '#faad14' : (item.color || '#52c41a');
+      const highlight = item.isActive || item.isLive;
+
+      if (mode === '3d' || mode === '3d+2d') {
+        const frontPts = [];
+        let frontValid = true;
+        for (const cIdx of [0, 1, 5, 4]) {
+          const uv = projectCamPoint(p.camCorners[cIdx], cam, scaleX, scaleY);
+          if (!uv) {
+            frontValid = false;
+            break;
+          }
+          frontPts.push(uv);
+        }
+        if (frontValid && frontPts.length === 4) {
+          ctx.beginPath();
+          ctx.moveTo(frontPts[0][0], frontPts[0][1]);
+          ctx.lineTo(frontPts[1][0], frontPts[1][1]);
+          ctx.lineTo(frontPts[2][0], frontPts[2][1]);
+          ctx.lineTo(frontPts[3][0], frontPts[3][1]);
+          ctx.closePath();
+          ctx.fillStyle = hexToRgba(baseColor, highlight ? 0.24 : 0.14);
+          ctx.fill();
+
+          ctx.strokeStyle = hexToRgba(baseColor, highlight ? 0.65 : 0.40);
+          ctx.lineWidth = Math.max(1, lwBase * 0.7);
+          ctx.beginPath();
+          ctx.moveTo(frontPts[0][0], frontPts[0][1]);
+          ctx.lineTo(frontPts[2][0], frontPts[2][1]);
+          ctx.moveTo(frontPts[1][0], frontPts[1][1]);
+          ctx.lineTo(frontPts[3][0], frontPts[3][1]);
+          ctx.stroke();
+        }
+
+        const drawEdges = (strokeStyle, lineWidth) => {
+          ctx.strokeStyle = strokeStyle;
+          ctx.lineWidth = lineWidth;
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          for (const [i, j] of BOX_EDGES) {
+            const pieces = projectEdgePolylines(p.camCorners[i], p.camCorners[j], cam, scaleX, scaleY);
+            for (const poly of pieces) {
+              ctx.moveTo(poly[0][0], poly[0][1]);
+              for (let k = 1; k < poly.length; k++) ctx.lineTo(poly[k][0], poly[k][1]);
+            }
+          }
+          ctx.stroke();
+        };
+
+        if (highlight) drawEdges('#ffffff', lwBase + 2.2);
+        drawEdges(baseColor, highlight ? lwBase + 0.6 : lwBase);
+
+        const headingPieces = projectEdgePolylines(p.camFrontCenter, p.camTip, cam, scaleX, scaleY);
+        if (headingPieces.length > 0) {
+          ctx.strokeStyle = '#ff4d4f';
+          ctx.lineWidth = highlight ? lwBase + 1.2 : lwBase + 0.5;
+          ctx.beginPath();
+          for (const poly of headingPieces) {
+            ctx.moveTo(poly[0][0], poly[0][1]);
+            for (let k = 1; k < poly.length; k++) ctx.lineTo(poly[k][0], poly[k][1]);
+          }
+          ctx.stroke();
+        }
+      }
+
+      if (mode === '2d' || mode === '3d+2d') {
+        ctx.save();
+        if (mode === '3d+2d') ctx.setLineDash([6, 4]);
+        if (highlight) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = mode === '2d' ? lwBase + 1.8 : lwBase + 1.2;
+          ctx.strokeRect(p.minX, p.minY, p.maxX - p.minX, p.maxY - p.minY);
+        }
+        ctx.strokeStyle = highlight ? '#faad14' : baseColor;
+        ctx.lineWidth = mode === '2d' ? (highlight ? lwBase + 0.6 : lwBase) : (highlight ? 1.8 : 1.2);
+        ctx.strokeRect(p.minX, p.minY, p.maxX - p.minX, p.maxY - p.minY);
+        ctx.restore();
+      }
+
+      if (!compact || highlight) {
+        const outOfRange = outOfRangeM > 0 && p.rangeM > outOfRangeM;
+        const idPart = item.clientID !== null ? ` #${item.clientID}` : ' [NEW]';
+        const distPart = showDistance ? ` ${p.rangeM.toFixed(1)}m${outOfRange ? '!' : ''}` : '';
+        const occPart = item.occluded ? ' [OCC]' : '';
+        const dimPart = highlight && !compact
+          ? ` (${item.points[6].toFixed(1)}x${item.points[7].toFixed(1)}x${item.points[8].toFixed(1)})`
+          : '';
+        const text = `${item.label}${idPart}${distPart}${occPart}${dimPart}`;
+
+        ctx.font = compact ? '600 11px sans-serif' : '600 13px sans-serif';
+        const padX = compact ? 4 : 6;
+        const boxH = compact ? 16 : 20;
+        const tw = ctx.measureText(text).width;
+        const bx = Math.max(2, Math.min(canvasWidth - tw - padX * 2 - 2, p.minX));
+        const by = Math.max(2, p.minY >= boxH + 4 ? p.minY - boxH - 2 : p.minY + 2);
+
+        ctx.fillStyle = highlight ? 'rgba(20, 20, 20, 0.88)' : 'rgba(15, 20, 28, 0.78)';
+        ctx.fillRect(bx, by, tw + padX * 2, boxH);
+        ctx.fillStyle = outOfRange ? '#ff4d4f' : (highlight ? '#faad14' : baseColor);
+        ctx.fillRect(bx, by, 3, boxH);
+        ctx.fillStyle = outOfRange ? '#ffb3b3' : '#ffffff';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, bx + padX + 2, by + boxH * 0.5);
+      }
+
+      if (item.clientID !== null) {
+        hitBoxes.push({
+          clientID: item.clientID,
+          bbox: [p.minX, p.minY, p.maxX, p.maxY],
+          depth: p.centerDepth,
+        });
+      }
+    }
+    ctx.restore();
+    return hitBoxes;
+  }
+
+  function hitTestProjectedBoxes(canvas, clientX, clientY, hits) {
+    if (!hits || !hits.length || !canvas || canvas.width <= 0 || canvas.height <= 0) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    const scale = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+    const drawnW = canvas.width * scale;
+    const drawnH = canvas.height * scale;
+    const offsetX = (rect.width - drawnW) * 0.5;
+    const offsetY = (rect.height - drawnH) * 0.5;
+
+    const u = (clientX - rect.left - offsetX) / scale;
+    const v = (clientY - rect.top - offsetY) / scale;
+    if (u < 0 || v < 0 || u > canvas.width || v > canvas.height) return null;
+
+    let bestID = null;
+    let bestArea = Infinity;
+    for (const h of hits) {
+      const [x1, y1, x2, y2] = h.bbox;
+      if (u >= x1 - 4 && u <= x2 + 4 && v >= y1 - 4 && v <= y2 + 4) {
+        const area = (x2 - x1) * (y2 - y1);
+        if (area < bestArea) {
+          bestArea = area;
+          bestID = h.clientID;
+        }
+      }
+    }
+    return bestID;
+  }
+
+  // ---- Local Box Nudge / 180 Flip Math ----
+
+  function rotateLocalDeltaXYZ(rx, ry, rz, lx, ly, lz) {
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    return [
+      R[0][0] * lx + R[0][1] * ly + R[0][2] * lz,
+      R[1][0] * lx + R[1][1] * ly + R[1][2] * lz,
+      R[2][0] * lx + R[2][1] * ly + R[2][2] * lz,
+    ];
+  }
+
+  function flipYaw180(yaw) {
+    const raw = (Number(yaw) || 0) + Math.PI;
+    return ((raw % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  }
+
+  // ---- Height Colormap & Snap-to-Ground Geometry ----
+
+  const HEIGHT_STOPS = [
+    [-0.30, 0.18, 0.36, 0.88],
+    [0.12, 0.22, 0.58, 0.96],
+    [0.65, 0.06, 0.80, 0.78],
+    [1.45, 0.20, 0.86, 0.34],
+    [2.10, 0.98, 0.82, 0.14],
+    [2.75, 0.98, 0.45, 0.12],
+    [3.50, 0.92, 0.18, 0.48],
+  ];
+
+  function heightToRgb01(relH) {
+    if (!Number.isFinite(relH)) return [0.7, 0.7, 0.7];
+    const first = HEIGHT_STOPS[0];
+    if (relH <= first[0]) return [first[1], first[2], first[3]];
+    for (let i = 1; i < HEIGHT_STOPS.length; i++) {
+      const a = HEIGHT_STOPS[i - 1];
+      const b = HEIGHT_STOPS[i];
+      if (relH <= b[0]) {
+        const t = (relH - a[0]) / Math.max(1e-6, b[0] - a[0]);
+        return [
+          a[1] + (b[1] - a[1]) * t,
+          a[2] + (b[2] - a[2]) * t,
+          a[3] + (b[3] - a[3]) * t,
+        ];
+      }
+    }
+    const last = HEIGHT_STOPS[HEIGHT_STOPS.length - 1];
+    return [last[1], last[2], last[3]];
+  }
+
+  function computeHeightColors(positions, groundZ) {
+    const len = positions ? positions.length : 0;
+    const out = new Float32Array(len);
+    const n = Math.floor(len / 3);
+    const gz = Number.isFinite(groundZ) ? groundZ : -1.73;
+    for (let i = 0; i < n; i++) {
+      const i3 = i * 3;
+      const relH = positions[i3 + 2] - gz;
+      const [r, g, b] = heightToRgb01(relH);
+      out[i3] = r;
+      out[i3 + 1] = g;
+      out[i3 + 2] = b;
+    }
+    return out;
+  }
+
+  function quantileSorted(sortedArr, q) {
+    if (!sortedArr.length) return 0;
+    const idx = Math.max(0, Math.min(sortedArr.length - 1, Math.floor((sortedArr.length - 1) * q)));
+    return sortedArr[idx];
+  }
+
+  function estimateLocalGroundZForCuboid(positions, cuboidPoints, fallbackGroundZ = -1.73, opts = {}) {
+    if (!positions || positions.length < 3 || !cuboidPoints || cuboidPoints.length < 9) {
+      return fallbackGroundZ;
+    }
+    const [cx, cy, cz, rx, ry, rz, l, w, h] = cuboidPoints;
+    const surf = getCachedGroundSurface(positions);
+    const surfZ = surf && surf.ok ? sampleGroundSurfaceZ(surf, cx, cy, fallbackGroundZ) : fallbackGroundZ;
+    if (surf && surf.ok && opts.useSurfaceOnly !== false) {
+      return surfZ;
+    }
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const r00 = R[0][0]; const r01 = R[1][0];
+    const r10 = R[0][1]; const r11 = R[1][1];
+    const hlPad = Math.abs(l) * 0.5 + 0.25;
+    const hwPad = Math.abs(w) * 0.5 + 0.25;
+    const maxZRoad = surf && surf.ok
+      ? surfZ + 0.35
+      : cz - Math.max(0.05, Math.abs(h) * 0.12);
+    const minZRoad = surf && surf.ok
+      ? surfZ - 0.38
+      : fallbackGroundZ - 2.5;
+    const rNearMax = Math.max(Math.abs(l), Math.abs(w)) * 0.5 + 2.5;
+    const rFarMax = rNearMax + 5.5;
+    const rNear2 = rNearMax * rNearMax;
+    const rFar2 = rFarMax * rFarMax;
+
+    const ringNearZ = [];
+    const ringFarZ = [];
+    const insideBottomZ = [];
+    const n = Math.floor(positions.length / 3);
+
+    for (let i = 0; i < n; i++) {
+      const i3 = i * 3;
+      const px = positions[i3];
+      const py = positions[i3 + 1];
+      const pz = positions[i3 + 2];
+      if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
+      const dx = px - cx;
+      const dy = py - cy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > rFar2) continue;
+
+      const lx = r00 * dx + r01 * dy;
+      const ly = r10 * dx + r11 * dy;
+      const inFootprint = Math.abs(lx) <= hlPad && Math.abs(ly) <= hwPad;
+
+      if (!inFootprint) {
+        if (pz >= minZRoad && pz <= maxZRoad) {
+          if (d2 <= rNear2) ringNearZ.push(pz);
+          else ringFarZ.push(pz);
+        }
+      } else if (pz <= cz - 0.08 && pz >= minZRoad - 0.4) {
+        insideBottomZ.push(pz);
+      }
+    }
+
+    const pickRoadMedian = (arr) => {
+      const s = arr.slice().sort((a, b) => a - b);
+      const p10 = quantileSorted(s, 0.10);
+      const band = s.filter((z) => z <= p10 + 0.18);
+      return band.length ? quantileSorted(band, 0.50) : p10;
+    };
+
+    let localGround = surf && surf.ok ? surfZ : fallbackGroundZ;
+    if (ringNearZ.length >= 8) {
+      const nearEst = pickRoadMedian(ringNearZ);
+      localGround = surf && surf.ok ? nearEst * 0.6 + surfZ * 0.4 : nearEst;
+    } else if (!surf || !surf.ok) {
+      if (ringNearZ.length + ringFarZ.length >= 8) {
+        localGround = pickRoadMedian(ringNearZ.concat(ringFarZ));
+      }
+    }
+
+    // Smart sidewalk protection for VRU (pedestrian/cyclist) standing on raised curb
+    if (Math.abs(l) <= 1.6 && Math.abs(w) <= 1.6 && insideBottomZ.length >= 4) {
+      const filteredIn = insideBottomZ.filter((z) => z >= localGround - 0.10).sort((a, b) => a - b);
+      if (filteredIn.length >= 4) {
+        const p05 = quantileSorted(filteredIn, 0.05);
+        const lift = p05 - localGround;
+        if (lift >= 0.05 && lift <= 0.38) {
+          localGround = p05 - 0.02;
+        }
+      }
+    }
+    return localGround;
+  }
+
+  function computeGroundSnappedPoints(cuboidPoints, targetGroundZ) {
+    const next = [...cuboidPoints];
+    const [, , , rx, ry, rz, l, w, h] = next;
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const hl = Math.abs(l) * 0.5;
+    const hw = Math.abs(w) * 0.5;
+    const hh = Math.abs(h) * 0.5;
+    let minDz = Infinity;
+    for (const sx of [-hl, hl]) {
+      for (const sy of [-hw, hw]) {
+        for (const sz of [-hh, hh]) {
+          const dz = R[2][0] * sx + R[2][1] * sy + R[2][2] * sz;
+          if (dz < minDz) minDz = dz;
+        }
+      }
+    }
+    if (Number.isFinite(minDz)) {
+      next[2] = targetGroundZ - minDz;
+    }
+    return next;
+  }
+
+  function computeCuboidSurfaceGroundZ(cuboidPoints, surface, fallbackGroundZ = -1.73, zOffset = 0, opts = {}) {
+    const zOff = Number(zOffset) || 0;
+    if (!cuboidPoints || cuboidPoints.length < 9) {
+      const fb = fallbackGroundZ + zOff;
+      return { targetGroundZ: fb, centerGz: fb, minCornerGz: fb, maxCornerGz: fb };
+    }
+    const [cx, cy, , rx, ry, rz, l, w] = cuboidPoints;
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const hl = Math.abs(Number(l) || 0) * 0.5;
+    const hw = Math.abs(Number(w) || 0) * 0.5;
+    const hasSurf = Boolean(surface && surface.ok);
+    const centerGz = (hasSurf ? sampleGroundSurfaceZ(surface, cx, cy, fallbackGroundZ) : fallbackGroundZ) + zOff;
+
+    let minCornerGz = Infinity;
+    let maxCornerGz = -Infinity;
+    const signs = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    for (let i = 0; i < 4; i++) {
+      const lx = signs[i][0] * hl;
+      const ly = signs[i][1] * hw;
+      const wx = cx + R[0][0] * lx + R[0][1] * ly;
+      const wy = cy + R[1][0] * lx + R[1][1] * ly;
+      const gz = (hasSurf ? sampleGroundSurfaceZ(surface, wx, wy, fallbackGroundZ) : fallbackGroundZ) + zOff;
+      if (gz < minCornerGz) minCornerGz = gz;
+      if (gz > maxCornerGz) maxCornerGz = gz;
+    }
+
+    const targetGroundZ = opts.avoidSink === false
+      ? centerGz
+      : Math.min(centerGz + 0.08, Math.max(centerGz, maxCornerGz - 0.015));
+    return { targetGroundZ, centerGz, minCornerGz, maxCornerGz };
+  }
+
+  function computeGroundSnappedPointsOnSurface(cuboidPoints, surface, fallbackGroundZ = -1.73, zOffset = 0, opts = {}) {
+    const gInfo = computeCuboidSurfaceGroundZ(cuboidPoints, surface, fallbackGroundZ, zOffset, opts);
+    const snapped = computeGroundSnappedPoints(cuboidPoints, gInfo.targetGroundZ);
+    return {
+      points: snapped,
+      groundZ: gInfo.targetGroundZ,
+      deltaZ: snapped[2] - (Number(cuboidPoints && cuboidPoints[2]) || 0),
+      ...gInfo,
+    };
+  }
+
+  function computeOrthoAxisHandles(points, viewMat, projMat, width, height) {
+    if (!points || points.length < 9 || !viewMat || !projMat || width <= 0 || height <= 0) {
+      return null;
+    }
+    const [cx, cy, cz, rx, ry, rz, l, w, h] = points;
+    const origin = projectWorldToScreen(viewMat, projMat, width, height, cx, cy, cz);
+    if (!origin) return null;
+
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const hl = Math.abs(Number(l) || 0) * 0.5;
+    const hw = Math.abs(Number(w) || 0) * 0.5;
+    const hh = Math.abs(Number(h) || 0) * 0.5;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const sx of [-hl, hl]) {
+      for (const sy of [-hw, hw]) {
+        for (const sz of [-hh, hh]) {
+          const wx = cx + R[0][0] * sx + R[0][1] * sy + R[0][2] * sz;
+          const wy = cy + R[1][0] * sx + R[1][1] * sy + R[1][2] * sz;
+          const wz = cz + R[2][0] * sx + R[2][1] * sy + R[2][2] * sz;
+          const sc = projectWorldToScreen(viewMat, projMat, width, height, wx, wy, wz);
+          if (!sc) continue;
+          if (sc[0] < minX) minX = sc[0];
+          if (sc[0] > maxX) maxX = sc[0];
+          if (sc[1] < minY) minY = sc[1];
+          if (sc[1] > maxY) maxY = sc[1];
+        }
+      }
+    }
+    if (!Number.isFinite(minX)) return null;
+    if (maxX < -30 || minX > width + 30 || maxY < -30 || minY > height + 30) return null;
+
+    const boxScreenW = Math.max(12, maxX - minX);
+    const boxScreenH = Math.max(12, maxY - minY);
+    const shaftPx = Math.max(20, Math.min(48, Math.min(boxScreenW, boxScreenH) * 0.5 + 13));
+
+    const defs = [
+      { key: 'x', vec: [R[0][0], R[1][0], R[2][0]], halfM: hl },
+      { key: 'y', vec: [R[0][1], R[1][1], R[2][1]], halfM: hw },
+      { key: 'z', vec: [R[0][2], R[1][2], R[2][2]], halfM: hh },
+    ];
+    const candidates = [];
+    for (const d of defs) {
+      const tipWorld = projectWorldToScreen(
+        viewMat,
+        projMat,
+        width,
+        height,
+        cx + d.vec[0],
+        cy + d.vec[1],
+        cz + d.vec[2],
+      );
+      if (!tipWorld) continue;
+      const dx = tipWorld[0] - origin[0];
+      const dy = tipWorld[1] - origin[1];
+      const pxPerMeter = Math.hypot(dx, dy);
+      if (pxPerMeter < 4) continue;
+      const ux = dx / pxPerMeter;
+      const uy = dy / pxPerMeter;
+      // Avoid CVAT's native green rotation dot above top edge by placing upward axes outside bottom edge
+      const flipOutward = uy < -0.5;
+      const placeUx = flipOutward ? -ux : ux;
+      const placeUy = flipOutward ? -uy : uy;
+      const edgeDistPx = d.halfM * pxPerMeter;
+      const gapPx = 13;
+      const edgeX = origin[0] + placeUx * edgeDistPx;
+      const edgeY = origin[1] + placeUy * edgeDistPx;
+      const rawTipX = edgeX + placeUx * gapPx;
+      const rawTipY = edgeY + placeUy * gapPx;
+      const tipX = Math.max(10, Math.min(width - 10, rawTipX));
+      const tipY = Math.max(10, Math.min(height - 10, rawTipY));
+      candidates.push({
+        key: d.key,
+        vec: d.vec,
+        pxPerMeter,
+        ux,
+        uy,
+        placeUx,
+        placeUy,
+        edgeDistPx,
+        edgeX,
+        edgeY,
+        tipX,
+        tipY,
+      });
+    }
+    candidates.sort((a, b) => b.pxPerMeter - a.pxPerMeter);
+    const handles = candidates.slice(0, 2);
+    if (!handles.length) return null;
+
+    return {
+      originX: origin[0],
+      originY: origin[1],
+      shaftPx,
+      boxScreenW,
+      boxScreenH,
+      handles,
+    };
+  }
+
+  function computeAxisConstrainedTranslation(startPoints, axisKey, deltaMeters) {
+    const out = startPoints ? [...startPoints] : [];
+    if (out.length < 9) return out;
+    const d = Number(deltaMeters);
+    if (!Number.isFinite(d) || d === 0) return out;
+    const colIdx = axisKey === 'x' ? 0 : (axisKey === 'y' ? 1 : (axisKey === 'z' ? 2 : -1));
+    if (colIdx < 0) return out;
+    const R = eulerXYZMatrix(out[3] || 0, out[4] || 0, out[5] || 0);
+    out[0] = (Number(out[0]) || 0) + R[0][colIdx] * d;
+    out[1] = (Number(out[1]) || 0) + R[1][colIdx] * d;
+    out[2] = (Number(out[2]) || 0) + R[2][colIdx] * d;
+    return out;
+  }
+
+  const CLASS_SIZE_PRIORS = {
+    car: [4.5, 1.9, 1.55],
+    pickup: [5.5, 1.95, 1.85],
+    van: [4.9, 2.0, 1.95],
+    suv: [4.7, 1.95, 1.75],
+    truck: [7.5, 2.5, 3.1],
+    bus: [10.5, 2.55, 3.2],
+    pedestrian: [0.75, 0.72, 1.72],
+    motorcycle: [1.95, 0.85, 1.52],
+    bicycle: [1.75, 0.75, 1.55],
+    cone: [0.45, 0.45, 0.82],
+    barrier: [1.5, 0.5, 1.0],
+  };
+
+  const CLASS_SIZE_BOUNDS = {
+    car: { minL: 2.5, maxL: 6.4, minW: 1.35, maxW: 2.45, minH: 1.05, maxH: 2.35 },
+    pickup: { minL: 4.4, maxL: 6.8, minW: 1.7, maxW: 2.35, minH: 1.5, maxH: 2.3 },
+    van: { minL: 3.3, maxL: 6.8, minW: 1.5, maxW: 2.55, minH: 1.4, maxH: 2.8 },
+    suv: { minL: 3.2, maxL: 6.2, minW: 1.45, maxW: 2.45, minH: 1.35, maxH: 2.45 },
+    truck: { minL: 4.2, maxL: 17.0, minW: 1.85, maxW: 3.3, minH: 2.0, maxH: 4.6 },
+    bus: { minL: 6.0, maxL: 16.0, minW: 2.0, maxW: 3.2, minH: 2.3, maxH: 4.4 },
+    pedestrian: { minL: 0.3, maxL: 1.45, minW: 0.3, maxW: 1.45, minH: 0.95, maxH: 2.25 },
+    motorcycle: { minL: 1.15, maxL: 2.9, minW: 0.45, maxW: 1.4, minH: 0.95, maxH: 2.15 },
+    bicycle: { minL: 1.0, maxL: 2.6, minW: 0.38, maxW: 1.3, minH: 0.95, maxH: 2.15 },
+  };
+
+  function resolveClassKey(labelName) {
+    const k = String(labelName || '').toLowerCase();
+    if (!k) return null;
+    if (/pedestrian|person|human|walker|người/.test(k)) return 'pedestrian';
+    if (/motor|scooter|xe\s*máy|mô\s*tô|two[\s_-]*wheel|2[\s_-]*wheel|xe\s*ba\s*bánh/.test(k)) return 'motorcycle';
+    if (/bicycle|cyclist|bicyclist|bike|rider|xe\s*đạp/.test(k)) return 'bicycle';
+    if (/bus|coach|xe\s*buýt/.test(k)) return 'bus';
+    if (/pick-?up|bán\s*tải/.test(k)) return 'pickup';
+    if (/truck|lorry|semi|trailer|container|construction|excavator|crane|xe\s*tải|đầu\s*kéo|rơ[\s-]*moóc/.test(k)) return 'truck';
+    if (/van|minivan|mpv|ambulance/.test(k)) return 'van';
+    if (/suv/.test(k)) return 'suv';
+    if (/car|sedan|taxi|vehicle|auto|ô\s*tô/.test(k)) return 'car';
+    if (/cone|bollard|pylon/.test(k)) return 'cone';
+    if (/barrier|barricade/.test(k)) return 'barrier';
+    return null;
+  }
+
+  function wrapAngleRad(angle) {
+    let a = Number(angle) || 0;
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+  }
+
+  function normalizeYawDeg(deg) {
+    const raw = Number(deg);
+    if (!Number.isFinite(raw)) return 0;
+    let d = ((((raw + 180) % 360) + 360) % 360) - 180;
+    if (Math.abs(d + 180) < 1e-6) d = 180;
+    d = Math.round(d * 10) / 10;
+    return Math.abs(d) < 1e-6 ? 0 : d;
+  }
+
+  function rotateCuboidYawByDeg(cuboidPoints, deltaDeg) {
+    const next = cuboidPoints ? [...cuboidPoints] : [];
+    if (next.length < 9) return next;
+    const deltaRad = ((Number(deltaDeg) || 0) * Math.PI) / 180;
+    next[5] = wrapAngleRad((Number(next[5]) || 0) + deltaRad);
+    return next;
+  }
+
+  function computeSpawnOrientedPoints(cuboidPoints, targetYawDeg, opts = {}) {
+    if (!cuboidPoints || cuboidPoints.length < 9) {
+      return { changed: false, points: cuboidPoints ? [...cuboidPoints] : [] };
+    }
+    const normDeg = normalizeYawDeg(targetYawDeg);
+    if (Math.abs(normDeg) < 0.05) {
+      return { changed: false, points: [...cuboidPoints] };
+    }
+    const curYaw = wrapAngleRad(Number(cuboidPoints[5]) || 0);
+    const targetRad = wrapAngleRad((normDeg * Math.PI) / 180);
+    if (opts.force !== true && Math.abs(curYaw) > 0.025) {
+      return { changed: false, points: [...cuboidPoints] };
+    }
+    if (Math.abs(wrapAngleRad(curYaw - targetRad)) <= 0.01) {
+      return { changed: false, points: [...cuboidPoints] };
+    }
+    const next = [...cuboidPoints];
+    next[5] = targetRad;
+    return {
+      changed: true,
+      points: next,
+      targetYawDeg: normDeg,
+      targetYawRad: targetRad,
+    };
+  }
+
+  function computeEffectiveCuboidBrightness(baseBrightness, isSelected, highlightBoxPoints = true) {
+    const base = Math.max(0.4, Math.min(2.2, Number(baseBrightness) || 1.0));
+    if (!isSelected) return base;
+    if (highlightBoxPoints) {
+      return Math.min(2.8, Math.round((base * 1.42 + 0.25) * 100) / 100);
+    }
+    return Math.min(2.5, Math.round((base * 1.18 + 0.12) * 100) / 100);
+  }
+
+  function applyBrightnessToHex(hexInput, brightness = 1.0) {
+    let hexNum = 0xffffff;
+    if (typeof hexInput === 'number' && Number.isFinite(hexInput)) {
+      hexNum = Math.max(0, Math.min(0xffffff, Math.round(hexInput)));
+    } else if (typeof hexInput === 'string') {
+      const cleaned = hexInput.trim().replace(/^#/, '');
+      const parsed = parseInt(cleaned, 16);
+      if (Number.isFinite(parsed)) hexNum = parsed;
+    }
+    const mult = Math.max(0.4, Math.min(2.8, Number(brightness) || 1.0));
+    const lift = mult > 1.0 ? (mult - 1.0) * 28 : 0;
+    const clamp255 = (v) => Math.max(0, Math.min(255, Math.round(v)));
+    const r = clamp255(((hexNum >> 16) & 255) * mult + lift);
+    const g = clamp255(((hexNum >> 8) & 255) * mult + lift);
+    const b = clamp255((hexNum & 255) * mult + lift);
+    return (r << 16) | (g << 8) | b;
+  }
+
+  function collectBoxLocalPoints(positions, cuboidPoints, padXY = 0.45, padZ = 0.35, minAboveGroundZ = -Infinity) {
+    const out = [];
+    if (!positions || positions.length < 3 || !cuboidPoints || cuboidPoints.length < 9) return out;
+    const [cx, cy, cz, rx, ry, rz, l, w, h] = cuboidPoints;
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const hl = Math.abs(l) * 0.5 + padXY;
+    const hw = Math.abs(w) * 0.5 + padXY;
+    const hh = Math.abs(h) * 0.5 + padZ;
+    const r00 = R[0][0]; const r01 = R[1][0]; const r02 = R[2][0];
+    const r10 = R[0][1]; const r11 = R[1][1]; const r12 = R[2][1];
+    const r20 = R[0][2]; const r21 = R[1][2]; const r22 = R[2][2];
+    const maxR2 = (hl + hh) * (hl + hh) + hw * hw + 1.0;
+
+    const n = Math.floor(positions.length / 3);
+    for (let i = 0; i < n; i++) {
+      const i3 = i * 3;
+      const px = positions[i3];
+      const py = positions[i3 + 1];
+      const pz = positions[i3 + 2];
+      if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
+      if (pz < minAboveGroundZ) continue;
+      const dx = px - cx;
+      const dy = py - cy;
+      const dz = pz - cz;
+      if (dx * dx + dy * dy + dz * dz > maxR2) continue;
+
+      const lx = r00 * dx + r01 * dy + r02 * dz;
+      const ly = r10 * dx + r11 * dy + r12 * dz;
+      const lz = r20 * dx + r21 * dy + r22 * dz;
+      if (Math.abs(lx) <= hl && Math.abs(ly) <= hw && Math.abs(lz) <= hh) {
+        out.push([lx, ly, lz]);
+      }
+    }
+    return out;
+  }
+
+  function computeTightFitBox(positions, cuboidPoints, options = {}) {
+    if (!cuboidPoints || cuboidPoints.length < 9) {
+      return { ok: false, inlierCount: 0, points: cuboidPoints };
+    }
+    const [cx, cy, cz, rx, ry, rz, oldL, oldW, oldH] = cuboidPoints;
+    const zOff = Number(options.groundZOffset) || 0;
+    const fallbackGz = Number.isFinite(options.fallbackGroundZ) ? options.fallbackGroundZ : estimateGroundZ(positions);
+    const surf = positions ? getCachedGroundSurface(positions) : null;
+    const localGz = (surf && surf.ok)
+      ? sampleGroundSurfaceZ(surf, cx, cy, fallbackGz)
+      : (positions ? estimateLocalGroundZForCuboid(positions, cuboidPoints, fallbackGz) : fallbackGz);
+    const minObjZ = localGz + zOff + 0.14;
+    const pts = collectBoxLocalPoints(positions, cuboidPoints, 0.45, 0.35, minObjZ);
+    if (pts.length < 8) {
+      return { ok: false, inlierCount: pts.length, points: cuboidPoints };
+    }
+
+    const xs = pts.map((p) => p[0]).sort((a, b) => a - b);
+    const ys = pts.map((p) => p[1]).sort((a, b) => a - b);
+    const zs = pts.map((p) => p[2]).sort((a, b) => a - b);
+
+    const qLow = pts.length >= 25 ? 0.02 : 0.0;
+    const qHigh = pts.length >= 25 ? 0.98 : 1.0;
+    let xMin = quantileSorted(xs, qLow) - 0.04;
+    let xMax = quantileSorted(xs, qHigh) + 0.04;
+    let yMin = quantileSorted(ys, qLow) - 0.04;
+    let yMax = quantileSorted(ys, qHigh) + 0.04;
+    const zMin = quantileSorted(zs, qLow) - 0.03;
+    const zMax = quantileSorted(zs, qHigh) + 0.04;
+
+    const spanX = Math.max(0.25, xMax - xMin);
+    const spanY = Math.max(0.25, yMax - yMin);
+    let spanZ = Math.max(0.35, zMax - zMin);
+
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    // Project vector from ego (0,0,0) -> box center onto local X and Y axes to identify the facing side
+    const egoDirLocalX = cx * R[0][0] + cy * R[1][0];
+    const egoDirLocalY = cx * R[0][1] + cy * R[1][1];
+
+    const classKey = resolveClassKey(options.labelName || '');
+    const prior = classKey ? CLASS_SIZE_PRIORS[classKey] : null;
+    const targetL = prior ? prior[0] : Math.abs(oldL);
+    const targetW = prior ? prior[1] : Math.abs(oldW);
+
+    let newL = spanX;
+    let midX = (xMin + xMax) * 0.5;
+    if (prior && spanX < targetL * 0.78 && Math.abs(oldL) >= targetL * 0.7) {
+      // Occluded back side: anchor to the face nearest ego so the box stays flush on visible bumper/side
+      newL = targetL;
+      if (egoDirLocalX >= 0) {
+        // Ego is on negative local-X side -> near face is xMin
+        midX = xMin + newL * 0.5;
+      } else {
+        midX = xMax - newL * 0.5;
+      }
+    }
+
+    let newW = spanY;
+    let midY = (yMin + yMax) * 0.5;
+    if (prior && spanY < targetW * 0.78 && Math.abs(oldW) >= targetW * 0.7) {
+      newW = targetW;
+      if (egoDirLocalY >= 0) {
+        midY = yMin + newW * 0.5;
+      } else {
+        midY = yMax - newW * 0.5;
+      }
+    }
+
+    const bounds = classKey ? CLASS_SIZE_BOUNDS[classKey] : null;
+    if (bounds) {
+      newL = Math.max(bounds.minL, Math.min(bounds.maxL, newL));
+      newW = Math.max(bounds.minW, Math.min(bounds.maxW, newW));
+      spanZ = Math.max(bounds.minH, Math.min(bounds.maxH, spanZ));
+    }
+
+    const midZ = (zMin + zMax) * 0.5;
+    const next = [...cuboidPoints];
+    next[0] = cx + R[0][0] * midX + R[0][1] * midY + R[0][2] * midZ;
+    next[1] = cy + R[1][0] * midX + R[1][1] * midY + R[1][2] * midZ;
+    next[2] = cz + R[2][0] * midX + R[2][1] * midY + R[2][2] * midZ;
+    next[6] = Math.max(0.25, newL);
+    next[7] = Math.max(0.25, newW);
+    next[8] = Math.max(0.35, spanZ);
+
+    if (options.autoGround !== false) {
+      const snapped = computeGroundSnappedPointsOnSurface(next, surf, fallbackGz, zOff, { avoidSink: true }).points;
+      return { ok: true, inlierCount: pts.length, points: snapped };
+    }
+    return { ok: true, inlierCount: pts.length, points: next };
+  }
+
+  function computeLShapeYaw(positions, cuboidPoints, searchDeg = 35, options = {}) {
+    if (!positions || !cuboidPoints || cuboidPoints.length < 9) {
+      return { ok: false, pointCount: 0, yawRad: (cuboidPoints && cuboidPoints[5]) || 0, deltaRad: 0 };
+    }
+    const zOff = Number(options && options.groundZOffset) || 0;
+    const fallbackGz = estimateGroundZ(positions);
+    const localGz = estimateLocalGroundZForCuboid(positions, cuboidPoints, fallbackGz);
+    const pts = collectBoxLocalPoints(positions, cuboidPoints, 0.55, 0.35, localGz + zOff + 0.16);
+    if (pts.length < 8) {
+      return { ok: false, pointCount: pts.length, yawRad: cuboidPoints[5] || 0, deltaRad: 0 };
+    }
+
+    // Subsample if massive point cloud density
+    const stride = Math.max(1, Math.floor(pts.length / 400));
+    const sample = [];
+    for (let i = 0; i < pts.length; i += stride) {
+      sample.push(pts[i]);
+    }
+
+    const evalAngle = (deltaRad) => {
+      const c = Math.cos(deltaRad);
+      const s = Math.sin(deltaRad);
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      const uArr = new Float64Array(sample.length);
+      const vArr = new Float64Array(sample.length);
+      for (let i = 0; i < sample.length; i++) {
+        const x = sample[i][0];
+        const y = sample[i][1];
+        const u = x * c + y * s;
+        const v = -x * s + y * c;
+        uArr[i] = u;
+        vArr[i] = v;
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+      // Closeness-to-L-boundary objective (robust to outliers via bounded min distance)
+      let loss = 0;
+      for (let i = 0; i < sample.length; i++) {
+        const du = Math.min(uArr[i] - minU, maxU - uArr[i]);
+        const dv = Math.min(vArr[i] - minV, maxV - vArr[i]);
+        const dMin = Math.min(du, dv);
+        loss += dMin * dMin;
+      }
+      const area = Math.max(0.01, (maxU - minU) * (maxV - minV));
+      return loss + area * 0.02;
+    };
+
+    const maxDeg = Math.max(5, Math.min(44, Number(searchDeg) || 35));
+    let bestDeg = 0;
+    let bestScore = Infinity;
+    for (let deg = -maxDeg; deg <= maxDeg; deg += 1.0) {
+      const sc = evalAngle((deg * Math.PI) / 180);
+      if (sc < bestScore) {
+        bestScore = sc;
+        bestDeg = deg;
+      }
+    }
+    const coarseDeg = bestDeg;
+    for (let deg = coarseDeg - 1.5; deg <= coarseDeg + 1.5; deg += 0.25) {
+      const sc = evalAngle((deg * Math.PI) / 180);
+      if (sc < bestScore) {
+        bestScore = sc;
+        bestDeg = deg;
+      }
+    }
+
+    const deltaRad = (bestDeg * Math.PI) / 180;
+    const newYaw = wrapAngleRad((cuboidPoints[5] || 0) + deltaRad);
+    return { ok: true, pointCount: pts.length, yawRad: newYaw, deltaRad };
+  }
+
+  function computePriorSizedBox(cuboidPoints, labelName, options = {}) {
+    const key = resolveClassKey(labelName);
+    if (!key || !CLASS_SIZE_PRIORS[key] || !cuboidPoints || cuboidPoints.length < 9) {
+      return { changed: false, classKey: key, points: cuboidPoints };
+    }
+    const [pL, pW, pH] = CLASS_SIZE_PRIORS[key];
+    const next = [...cuboidPoints];
+    next[6] = pL;
+    next[7] = pW;
+    next[8] = pH;
+    const finalPts = options.snapGround && Number.isFinite(options.groundZ)
+      ? computeGroundSnappedPoints(next, options.groundZ)
+      : next;
+    return { changed: true, classKey: key, points: finalPts };
+  }
+
+  function getBevFootprintPoly(pts) {
+    const [cx, cy, , rx, ry, rz, l, w] = pts;
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const hl = Math.abs(l) * 0.5;
+    const hw = Math.abs(w) * 0.5;
+    return [
+      [cx - R[0][0] * hl - R[0][1] * hw, cy - R[1][0] * hl - R[1][1] * hw],
+      [cx + R[0][0] * hl - R[0][1] * hw, cy + R[1][0] * hl - R[1][1] * hw],
+      [cx + R[0][0] * hl + R[0][1] * hw, cy + R[1][0] * hl + R[1][1] * hw],
+      [cx - R[0][0] * hl + R[0][1] * hw, cy - R[1][0] * hl + R[1][1] * hw],
+    ];
+  }
+
+  function polyArea(poly) {
+    if (!poly || poly.length < 3) return 0;
+    let sum = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      sum += a[0] * b[1] - b[0] * a[1];
+    }
+    return Math.abs(sum) * 0.5;
+  }
+
+  function bevRotatedOverlap(ptsA, ptsB) {
+    if (!ptsA || !ptsB || ptsA.length < 9 || ptsB.length < 9) return { iou: 0, contain: 0 };
+    const dist = Math.hypot((ptsA[0] || 0) - (ptsB[0] || 0), (ptsA[1] || 0) - (ptsB[1] || 0));
+    const maxReach = (Math.hypot(ptsA[6], ptsA[7]) + Math.hypot(ptsB[6], ptsB[7])) * 0.5;
+    if (dist > maxReach) return { iou: 0, contain: 0 };
+
+    const ensureCCW = (p) => {
+      let s = 0;
+      for (let i = 0; i < p.length; i++) {
+        const a = p[i];
+        const b = p[(i + 1) % p.length];
+        s += a[0] * b[1] - b[0] * a[1];
+      }
+      return s < 0 ? p.slice().reverse() : p;
+    };
+
+    let subject = ensureCCW(getBevFootprintPoly(ptsA));
+    const clip = ensureCCW(getBevFootprintPoly(ptsB));
+    const areaA = polyArea(subject);
+    const areaB = polyArea(clip);
+    if (areaA <= 1e-6 || areaB <= 1e-6) return { iou: 0, contain: 0 };
+
+    for (let i = 0; i < clip.length; i++) {
+      const cp1 = clip[i];
+      const cp2 = clip[(i + 1) % clip.length];
+      const inside = (pt) => (cp2[0] - cp1[0]) * (pt[1] - cp1[1]) - (cp2[1] - cp1[1]) * (pt[0] - cp1[0]) >= -1e-9;
+      const intersect = (s, e) => {
+        const dc = [cp1[0] - cp2[0], cp1[1] - cp2[1]];
+        const dp = [s[0] - e[0], s[1] - e[1]];
+        const n1 = cp1[0] * cp2[1] - cp1[1] * cp2[0];
+        const n2 = s[0] * e[1] - s[1] * e[0];
+        const den = dc[0] * dp[1] - dc[1] * dp[0];
+        if (Math.abs(den) < 1e-12) return e;
+        return [(n1 * dp[0] - n2 * dc[0]) / den, (n1 * dp[1] - n2 * dc[1]) / den];
+      };
+      const input = subject;
+      subject = [];
+      if (!input.length) break;
+      let sPt = input[input.length - 1];
+      for (const ePt of input) {
+        if (inside(ePt)) {
+          if (!inside(sPt)) subject.push(intersect(sPt, ePt));
+          subject.push(ePt);
+        } else if (inside(sPt)) {
+          subject.push(intersect(sPt, ePt));
+        }
+        sPt = ePt;
+      }
+    }
+
+    const inter = polyArea(subject);
+    const union = areaA + areaB - inter;
+    const minArea = Math.min(areaA, areaB);
+    return {
+      iou: union > 1e-6 ? inter / union : 0,
+      contain: minArea > 1e-6 ? inter / minArea : 0,
+    };
+  }
+
+  function bevRotatedIoU(ptsA, ptsB) {
+    return bevRotatedOverlap(ptsA, ptsB).iou;
+  }
+
+  function scanFrameQualityIssues(cuboids, positions, fallbackGroundZ = -1.73, warnOutM = 50, opts = {}) {
+    const issues = [];
+    const list = (cuboids || []).filter((c) => c && c.points && c.points.length >= 9);
+    const warnDist = Number(warnOutM) > 0 ? Number(warnOutM) : 50;
+    const zOff = Number(opts && opts.groundZOffset) || 0;
+    const surf = positions && positions.length >= 60 ? getCachedGroundSurface(positions) : null;
+
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const p = c.points;
+      const dist = Math.hypot(p[0] || 0, p[1] || 0);
+      const bottomZ = (p[2] || 0) - Math.abs(p[8] || 0) * 0.5;
+      const pen = computeCuboidGroundPenetration(p, surf, fallbackGroundZ, zOff, 0.03);
+      const surfInfo = computeCuboidSurfaceGroundZ(p, surf, fallbackGroundZ, zOff, { avoidSink: false });
+      const localGz = surfInfo.centerGz;
+
+      if (warnDist > 0 && dist > warnDist) {
+        issues.push({
+          clientID: c.clientID,
+          label: c.label || 'Object',
+          tag: `OUT>${warnDist}m`,
+          severity: 3,
+          detail: `Cách ego ${dist.toFixed(1)}m`,
+        });
+      }
+
+      if (positions && positions.length >= 3) {
+        const insideNonGround = collectBoxLocalPoints(positions, p, 0.0, 0.0, localGz + 0.14);
+        if ((dist <= warnDist && insideNonGround.length < 3) || (dist > warnDist && insideNonGround.length === 0)) {
+          issues.push({
+            clientID: c.clientID,
+            label: c.label || 'Object',
+            tag: 'EMPTY',
+            severity: 4,
+            detail: `Chỉ ${insideNonGround.length} điểm LiDAR`,
+          });
+        }
+      }
+
+      const zErr = bottomZ - localGz;
+      if (pen.isSunken && pen.maxSunkM >= 0.08) {
+        issues.push({
+          clientID: c.clientID,
+          label: c.label || 'Object',
+          tag: 'SUNK',
+          severity: 2,
+          detail: `Lún đất -${Math.round(pen.maxSunkM * 100)}cm`,
+        });
+      } else if (zErr > 0.22) {
+        issues.push({
+          clientID: c.clientID,
+          label: c.label || 'Object',
+          tag: 'FLOAT',
+          severity: 2,
+          detail: `Bay cao +${zErr.toFixed(2)}m`,
+        });
+      }
+
+      const cKey = resolveClassKey(c.label);
+      if (cKey && CLASS_SIZE_BOUNDS[cKey]) {
+        const b = CLASS_SIZE_BOUNDS[cKey];
+        const l = Math.abs(p[6]);
+        const w = Math.abs(p[7]);
+        const h = Math.abs(p[8]);
+        if (l < b.minL || l > b.maxL || w < b.minW || w > b.maxW || h < b.minH || h > b.maxH) {
+          issues.push({
+            clientID: c.clientID,
+            label: c.label || 'Object',
+            tag: 'SIZE?',
+            severity: 2,
+            detail: `${l.toFixed(2)}×${w.toFixed(2)}×${h.toFixed(2)}m bất thường`,
+          });
+        }
+      }
+
+      for (let j = i + 1; j < list.length; j++) {
+        const o = list[j];
+        const zOverlap =
+          Math.abs((p[2] || 0) - (o.points[2] || 0)) < (Math.abs(p[8]) + Math.abs(o.points[8])) * 0.45;
+        if (!zOverlap) continue;
+        const { iou, contain } = bevRotatedOverlap(p, o.points);
+        if (iou > 0.25 || contain > 0.45) {
+          issues.push({
+            clientID: c.clientID,
+            label: c.label || 'Object',
+            tag: 'OVERLAP',
+            severity: 3,
+            detail: `Chồng #${o.clientID} (IoU ${(Math.max(iou, contain) * 100).toFixed(0)}%)`,
+          });
+        }
+      }
+    }
+
+    issues.sort((a, b) => b.severity - a.severity || (a.clientID ?? 0) - (b.clientID ?? 0));
+    return issues;
+  }
+
+  function computeTrackSizeSyncedPoints(origPoints, targetDims, opts = {}) {
+    if (!Array.isArray(origPoints) || origPoints.length < 9 || !Array.isArray(targetDims) || targetDims.length < 3) {
+      return { points: origPoints ? [...origPoints] : [], changed: false };
+    }
+    const tL = Math.abs(Number(targetDims[0]));
+    const tW = Math.abs(Number(targetDims[1]));
+    const tH = Math.abs(Number(targetDims[2]));
+    if (!Number.isFinite(tL) || !Number.isFinite(tW) || !Number.isFinite(tH) || tL <= 0.05 || tW <= 0.05 || tH <= 0.05) {
+      return { points: [...origPoints], changed: false };
+    }
+    const eps = Number.isFinite(Number(opts.epsilon)) ? Number(opts.epsilon) : 1e-4;
+    const oldL = Math.abs(Number(origPoints[6]) || 0);
+    const oldW = Math.abs(Number(origPoints[7]) || 0);
+    const oldH = Math.abs(Number(origPoints[8]) || 0);
+    if (Math.abs(oldL - tL) <= eps && Math.abs(oldW - tW) <= eps && Math.abs(oldH - tH) <= eps) {
+      return { points: [...origPoints], changed: false };
+    }
+    const next = [...origPoints];
+    next[6] = tL;
+    next[7] = tW;
+    next[8] = tH;
+    if (opts.preserveBottom !== false) {
+      next[2] = (Number(origPoints[2]) || 0) + (tH - oldH) * 0.5;
+    }
+    return { points: next, changed: true };
+  }
+
+  function parseTrackSyncInput(rawText) {
+    const txt = String(rawText || '').trim();
+    if (!txt) return null;
+    const nums = txt.replace(/^#/, '').match(/\d+(?:[.,]\d+)?/g);
+    if (!nums || !nums.length) return null;
+    const clientID = Number(nums[0].replace(',', '.'));
+    if (!Number.isInteger(clientID) || clientID < 0) return null;
+    if (nums.length >= 4) {
+      const dims = nums.slice(1, 4).map((s) => Number(s.replace(',', '.')));
+      if (dims.every((v) => Number.isFinite(v) && v > 0.05 && v <= 50)) {
+        return { clientID, customDims: dims };
+      }
+      return null;
+    }
+    if (nums.length === 1) {
+      return { clientID, customDims: null };
+    }
+    return null;
+  }
+
+  function classifyHostAppearanceLabels(labelTexts) {
+    const joined = (labelTexts || []).map((t) => String(t || '').trim()).filter(Boolean);
+    return {
+      hasSelectedOnly: joined.some((t) => /project selected cuboid/i.test(t)),
+      hasDistance: joined.some((t) => /show distance to ego/i.test(t)),
+      hasRangeRings: joined.some((t) => /show range rings/i.test(t)),
+      hasKeyboardNudge: joined.some((t) => /keyboard move\s*\/\s*rotate/i.test(t)),
+    };
+  }
+
+  const api = {
+    RING_COLORS,
+    DEFAULT_SETTINGS,
+    BOX_EDGES,
+    POINT_SHAPE_CODES,
+    CLASS_SIZE_PRIORS,
+    CLASS_SIZE_BOUNDS,
+    parseRadiiString,
+    parseHexColorRgb,
+    sanitizeSettings,
+    buildGroundSurfaceModel,
+    getCachedGroundSurface,
+    sampleGroundSurfaceZ,
+    buildGroundSurfaceMeshData,
+    computeCuboidGroundPenetration,
+    estimateGroundZ,
+    applyMat4Point,
+    projectWorldToScreen,
+    clipSegmentNearPlane,
+    normalizeBaseColors,
+    boostHighlightColor,
+    eulerXYZMatrix,
+    computeCuboidPointHighlights,
+    computePointBrightnessTiers,
+    computeSinglePassPointHighlights,
+    invertRigid4x4,
+    computeMaxRadius2,
+    normalizeCamerasDict,
+    parseRawCalibJson,
+    extractCameraKey,
+    worldToCamPoint,
+    projectCamPoint,
+    projectEdgePolylines,
+    clipSegment2D,
+    drawProjectedCuboidsOnCanvas,
+    hitTestProjectedBoxes,
+    rotateLocalDeltaXYZ,
+    flipYaw180,
+    normalizeYawDeg,
+    rotateCuboidYawByDeg,
+    computeSpawnOrientedPoints,
+    heightToRgb01,
+    computeHeightColors,
+    estimateLocalGroundZForCuboid,
+    computeGroundSnappedPoints,
+    computeCuboidSurfaceGroundZ,
+    computeGroundSnappedPointsOnSurface,
+    computeOrthoAxisHandles,
+    computeAxisConstrainedTranslation,
+    resolveClassKey,
+    computeEffectiveCuboidBrightness,
+    applyBrightnessToHex,
+    computeTightFitBox,
+    computeLShapeYaw,
+    computePriorSizedBox,
+    computeTrackSizeSyncedPoints,
+    parseTrackSyncInput,
+    bevRotatedIoU,
+    scanFrameQualityIssues,
+    classifyHostAppearanceLabels,
+  };
+
+  root.__CVAT3DPRO_MATH__ = api;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window);

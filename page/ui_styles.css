@@ -1,0 +1,1058 @@
+/* CVAT 3D Pro — Workstation Design System & Strictly Scoped Styles */
+
+canvas.cvat3dpro-hud-canvas {
+  position: absolute !important;
+  transform: none !important;
+  margin: 0 !important;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.cvat-context-image-wrapper > canvas.cvat3dpro-proj2d-canvas,
+canvas.cvat3dpro-proj2d-canvas {
+  position: absolute !important;
+  transform: none !important;
+  margin: 0 !important;
+  inset: auto;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.cvat3dpro-proj-btn {
+  margin-left: auto;
+  margin-right: 4px;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(15, 23, 42, 0.82);
+  color: #38bdf8;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 16px;
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.cvat3dpro-proj-btn:hover {
+  background: #0284c7;
+  color: #fff;
+}
+
+/* ============================================================================
+ * Perspective Canvas Top-Center Dark-Glass Action Dock
+ * ============================================================================ */
+.cvat3dpro-dock {
+  --c3p-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 6px;
+  max-width: calc(100% - 140px);
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: rgba(11, 17, 30, 0.86);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 6px 20px rgba(0, 0, 0, 0.42);
+  color: #e2e8f0;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  user-select: none;
+  pointer-events: auto;
+}
+
+.cvat3dpro-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.05);
+  color: #f1f5f9;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.18s var(--c3p-ease);
+}
+
+.cvat3dpro-dock-btn:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+
+.cvat3dpro-dock-btn:active {
+  transform: scale(0.96);
+}
+
+.cvat3dpro-dock-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+
+.cvat3dpro-dock-btn.active {
+  background: rgba(14, 165, 233, 0.28);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #7dd3fc;
+}
+
+.cvat3dpro-dock-btn kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #93c5fd;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  line-height: 1.1;
+}
+
+.cvat3dpro-dock-sep {
+  width: 1px;
+  height: 14px;
+  background: rgba(148, 163, 184, 0.28);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.cvat3dpro-dock-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 22px;
+  min-width: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.18s var(--c3p-ease);
+}
+
+.cvat3dpro-dock-toggle:hover {
+  background: #0284c7;
+  color: #fff;
+}
+
+.cvat3dpro-dock-toast {
+  position: absolute;
+  top: 42px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 14;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(11, 17, 30, 0.9);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  color: #bae6fd;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.cvat3dpro-dock-toast.ok {
+  border-color: rgba(16, 185, 129, 0.58);
+  color: #6ee7b7;
+}
+
+.cvat3dpro-dock-toast.warn {
+  border-color: rgba(245, 158, 11, 0.62);
+  color: #fde68a;
+}
+
+/* ============================================================================
+ * Compact Tabbed 3D Pro Panel inside CVAT Appearance Sidebar
+ * ============================================================================ */
+.cvat3dpro-panel,
+.cvat3dpro-panel *,
+.cvat3dpro-drawer,
+.cvat3dpro-drawer *,
+.cvat3dpro-dock,
+.cvat3dpro-dock * {
+  box-sizing: border-box;
+}
+
+.cvat3dpro-panel {
+  --c3p-accent: hsl(199, 89%, 44%);
+  --c3p-accent-hi: hsl(196, 94%, 56%);
+  --c3p-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(140, 140, 140, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  overflow-x: hidden;
+}
+
+.cvat3dpro-hdr-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 22px;
+}
+
+.cvat3dpro-brand-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(2, 132, 199, 0.14);
+  border: 1px solid rgba(2, 132, 199, 0.35);
+  color: #0284c7;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.cvat3dpro-drawer .cvat3dpro-brand-pill {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.cvat3dpro-tabs {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(128, 128, 128, 0.14);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.cvat3dpro-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 0 8px;
+  height: 17px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s var(--c3p-ease);
+}
+
+.cvat3dpro-tab-btn.active {
+  background: var(--c3p-accent);
+  color: #fff;
+}
+
+.cvat3dpro-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f59e0b;
+  display: inline-block;
+}
+
+.cvat3dpro-dot.ok {
+  background: #10b981;
+}
+
+.cvat3dpro-reset-mini {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  background: rgba(128, 128, 128, 0.1);
+  color: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.18s var(--c3p-ease);
+}
+
+.cvat3dpro-reset-mini:hover {
+  border-color: var(--c3p-accent);
+  color: var(--c3p-accent);
+}
+
+.cvat3dpro-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cvat3dpro-row-label {
+  width: 36px;
+  flex-shrink: 0;
+  font-weight: 600;
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+
+.cvat3dpro-seg {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  border: 1px solid rgba(128, 128, 128, 0.34);
+  border-radius: 5px;
+  overflow: hidden;
+  background: rgba(128, 128, 128, 0.06);
+}
+
+.cvat3dpro-seg-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 0 4px;
+  height: 20px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: all 0.18s var(--c3p-ease);
+}
+
+.cvat3dpro-seg-btn + .cvat3dpro-seg-btn {
+  border-left: 1px solid rgba(128, 128, 128, 0.24);
+}
+
+.cvat3dpro-seg-btn:hover:not(.active) {
+  background: rgba(2, 132, 199, 0.12);
+}
+
+.cvat3dpro-seg-btn.active {
+  background: var(--c3p-accent);
+  color: #fff;
+  font-weight: 700;
+}
+
+.cvat3dpro-height-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 42px;
+  font-size: 9.5px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.cvat3dpro-height-grad {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3894f5 0%, #0fccc7 24%, #33db57 48%, #fad124 70%, #fa731f 86%, #eb2e7a 100%);
+}
+
+.cvat3dpro-select-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 6px;
+}
+
+.cvat3dpro-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cvat3dpro-field-label {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  opacity: 0.78;
+}
+
+.cvat3dpro-select {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: 23px;
+  padding: 0 20px 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(100, 116, 139, 0.36);
+  background-color: #ffffff;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 21px;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath fill='%23475569' d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  background-size: 9px 6px;
+  text-overflow: ellipsis;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.cvat3dpro-select:hover {
+  border-color: #0284c7;
+}
+
+.cvat3dpro-drawer .cvat3dpro-select {
+  background-color: #1e293b;
+  color: #f1f5f9;
+  border-color: #334155;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath fill='%2394a3b8' d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+}
+
+.cvat3dpro-drawer .cvat3dpro-select option {
+  background-color: #0f172a;
+  color: #f1f5f9;
+}
+
+.cvat3dpro-slider {
+  flex: 1;
+  min-width: 44px;
+  height: 4px;
+  margin: 0;
+  accent-color: #0284c7;
+  cursor: pointer;
+}
+
+.cvat3dpro-val-pill {
+  min-width: 38px;
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(2, 132, 199, 0.1);
+  color: #0284c7;
+  border: 1px solid rgba(2, 132, 199, 0.25);
+  flex-shrink: 0;
+}
+
+.cvat3dpro-drawer .cvat3dpro-val-pill {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.cvat3dpro-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(2, 132, 199, 0.28);
+  border-radius: 5px;
+  background: rgba(2, 132, 199, 0.08);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.cvat3dpro-drawer .cvat3dpro-stepper {
+  border-color: rgba(56, 189, 248, 0.3);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.cvat3dpro-step-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #0284c7;
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s ease;
+}
+
+.cvat3dpro-step-btn:hover {
+  background: rgba(2, 132, 199, 0.18);
+}
+
+.cvat3dpro-step-btn:active {
+  background: rgba(2, 132, 199, 0.28);
+}
+
+.cvat3dpro-step-btn:focus-visible {
+  outline: 2px solid #0284c7;
+  outline-offset: -2px;
+}
+
+.cvat3dpro-drawer .cvat3dpro-step-btn {
+  color: #7dd3fc;
+}
+
+.cvat3dpro-drawer .cvat3dpro-step-btn:hover {
+  background: rgba(56, 189, 248, 0.24);
+}
+
+.cvat3dpro-step-input {
+  width: 40px;
+  height: 22px;
+  padding: 0 2px;
+  border: none;
+  border-left: 1px solid rgba(2, 132, 199, 0.22);
+  border-right: 1px solid rgba(2, 132, 199, 0.22);
+  background: transparent;
+  color: #0284c7;
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 700;
+  -moz-appearance: textfield;
+}
+
+.cvat3dpro-drawer .cvat3dpro-step-input {
+  color: #e2e8f0;
+  border-color: rgba(56, 189, 248, 0.24);
+}
+
+.cvat3dpro-step-input:focus {
+  outline: none;
+  background: rgba(2, 132, 199, 0.12);
+}
+
+.cvat3dpro-step-input::-webkit-outer-spin-button,
+.cvat3dpro-step-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.cvat3dpro-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 6px;
+  align-items: center;
+}
+
+.cvat3dpro-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cvat3dpro-chk input[type="checkbox"] {
+  margin: 0;
+  accent-color: #0284c7;
+  cursor: pointer;
+}
+
+.cvat3dpro-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cvat3dpro-num {
+  width: 44px;
+  height: 19px;
+  padding: 0 3px;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cvat3dpro-num-sm {
+  width: 38px;
+}
+
+.cvat3dpro-text {
+  flex: 1;
+  min-width: 60px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 10.5px;
+}
+
+.cvat3dpro-tag-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 7px;
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  background: rgba(128, 128, 128, 0.11);
+  color: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.18s var(--c3p-ease);
+}
+
+.cvat3dpro-tag-btn:hover {
+  border-color: #0284c7;
+  color: #0284c7;
+}
+
+.cvat3dpro-subpanel {
+  padding: 5px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  background: rgba(128, 128, 128, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cvat3dpro-ground-panel {
+  padding: 5px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(2, 132, 199, 0.28);
+  background: rgba(2, 132, 199, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cvat3dpro-drawer .cvat3dpro-ground-panel {
+  border-color: rgba(56, 189, 248, 0.32);
+  background: rgba(14, 165, 233, 0.12);
+}
+
+.cvat3dpro-color-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cvat3dpro-color-input {
+  width: 24px;
+  height: 20px;
+  padding: 1px;
+  border: 1px solid rgba(100, 116, 139, 0.45);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cvat3dpro-drawer .cvat3dpro-color-input {
+  border-color: #475569;
+}
+
+.cvat3dpro-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.cvat3dpro-swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1.5px solid rgba(15, 23, 42, 0.35);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.cvat3dpro-drawer .cvat3dpro-swatch {
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.cvat3dpro-swatch:hover {
+  transform: scale(1.12);
+}
+
+.cvat3dpro-swatch.active {
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 3.5px #0284c7;
+  transform: scale(1.1);
+}
+
+.cvat3dpro-drawer .cvat3dpro-swatch.active {
+  box-shadow: 0 0 0 1.5px #0f172a, 0 0 0 3px #38bdf8;
+}
+
+.cvat3dpro-grid-toggle-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(100, 116, 139, 0.42);
+  background: rgba(148, 163, 184, 0.14);
+  color: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.cvat3dpro-grid-toggle-btn:hover {
+  border-color: #0284c7;
+}
+
+.cvat3dpro-grid-toggle-btn.active {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #ffffff;
+}
+
+.cvat3dpro-drawer .cvat3dpro-grid-toggle-btn {
+  border-color: #475569;
+  background: rgba(148, 163, 184, 0.14);
+  color: #94a3b8;
+}
+
+.cvat3dpro-drawer .cvat3dpro-grid-toggle-btn.active {
+  background: #0284c7;
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.cvat3dpro-row-muted {
+  opacity: 0.48;
+  transition: opacity 0.15s ease;
+}
+
+.cvat3dpro-calib-ok {
+  color: #10b981;
+  font-weight: 600;
+  font-size: 10.5px;
+}
+
+.cvat3dpro-calib-none {
+  color: #94a3b8;
+  font-size: 10.5px;
+}
+
+.cvat3dpro-hint-txt {
+  font-size: 10px;
+  line-height: 1.35;
+  opacity: 0.78;
+}
+
+/* Focus rings (WCAG 2.1 AA) */
+.cvat3dpro-dock button:focus-visible,
+.cvat3dpro-panel button:focus-visible,
+.cvat3dpro-panel input:focus-visible,
+.cvat3dpro-panel select:focus-visible,
+.cvat3dpro-drawer select:focus-visible,
+.cvat3dpro-fab:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 1px;
+}
+
+/* Floating Drawer Trigger (only when Appearance panel is collapsed/hidden) */
+.cvat3dpro-fab {
+  position: fixed;
+  right: 12px;
+  bottom: 14px;
+  z-index: 99990;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.6);
+  background: rgba(15, 23, 42, 0.9);
+  color: #38bdf8;
+  font-size: 11.5px;
+  font-weight: 700;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+
+.cvat3dpro-fab:hover {
+  background: #0284c7;
+  color: #fff;
+}
+
+.cvat3dpro-drawer {
+  position: fixed;
+  right: 12px;
+  bottom: 48px;
+  width: 288px;
+  z-index: 99991;
+  background: #0f172a;
+  color: #e2e8f0;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.cvat3dpro-drawer-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 700;
+  font-size: 12px;
+  color: #38bdf8;
+  margin-bottom: 4px;
+}
+
+/* Scroll-safe & Compact CVAT Appearance Sidebar so Objects list never gets crushed */
+body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-appearance-collapse .ant-collapse-content-box {
+  max-height: min(56vh, 460px) !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  padding: 6px 8px !important;
+}
+
+body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-appearance-content .ant-slider {
+  margin: 2px 6px 4px !important;
+}
+
+body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-appearance-content .ant-radio-group {
+  margin-bottom: 2px !important;
+}
+
+body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-sidebar-states-list .cvat-object-item {
+  padding: 4px 6px !important;
+}
+
+body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-sidebar-states-list .cvat-object-item-button {
+  padding: 0 3px !important;
+}
+
+body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-sidebar .ant-select-selector {
+  height: 24px !important;
+  min-height: 24px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cvat3dpro-dock *,
+  .cvat3dpro-panel * {
+    transition: none !important;
+  }
+}
+
+/* Ortho View Axis-Locked Gizmos (Top: X/Y, Side: X/Z, Front: Y/Z) */
+.cvat3dpro-gizmo-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+  overflow: hidden;
+  user-select: none;
+}
+
+.cvat3dpro-gizmo-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.cvat3dpro-gizmo-rail {
+  stroke-width: 1.3;
+  stroke-dasharray: 5 4;
+  stroke-opacity: 0.72;
+}
+
+.cvat3dpro-gizmo-shaft {
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-opacity: 0.72;
+}
+
+.cvat3dpro-gizmo-handle {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1.2px solid rgba(255, 255, 255, 0.92);
+  color: #ffffff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  cursor: grab;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  transition: box-shadow 0.12s ease, filter 0.12s ease;
+  touch-action: none;
+}
+
+.cvat3dpro-gizmo-handle::before {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border-radius: 999px;
+}
+
+.cvat3dpro-gizmo-handle.axis-x {
+  background: #ef4444;
+}
+
+.cvat3dpro-gizmo-handle.axis-y {
+  background: #22c55e;
+}
+
+.cvat3dpro-gizmo-handle.axis-z {
+  background: #38bdf8;
+  color: #0f172a;
+}
+
+.cvat3dpro-gizmo-handle:hover {
+  filter: brightness(1.12);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.55), 0 3px 10px rgba(0, 0, 0, 0.6);
+}
+
+.cvat3dpro-gizmo-handle.dragging {
+  cursor: grabbing;
+  box-shadow: 0 0 0 2.5px #fde047, 0 4px 12px rgba(0, 0, 0, 0.7);
+}
+
+.cvat3dpro-gizmo-handle.snapped {
+  box-shadow: 0 0 0 2.5px #22d3ee, 0 0 12px rgba(34, 211, 238, 0.85);
+}
+
+.cvat3dpro-gizmo-handle:focus-visible {
+  outline: 2px solid #fde047;
+  outline-offset: 2px;
+}
+
+.cvat3dpro-gizmo-readout {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.90);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.55);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.cvat3dpro-gizmo-readout.snapped {
+  border-color: #22d3ee;
+  color: #a5f3fc;
+}
+
+.cvat3dpro-yaw-panel {
+  padding: 5px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cvat3dpro-drawer .cvat3dpro-yaw-panel {
+  border-color: rgba(52, 211, 153, 0.34);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.cvat3dpro-yaw-presets {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(128, 128, 128, 0.34);
+  border-radius: 4px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.cvat3dpro-yaw-preset {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 19px;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cvat3dpro-yaw-preset + .cvat3dpro-yaw-preset {
+  border-left: 1px solid rgba(128, 128, 128, 0.24);
+}
+
+.cvat3dpro-yaw-preset:hover:not(.active) {
+  background: rgba(2, 132, 199, 0.12);
+}
+
+.cvat3dpro-yaw-preset.active {
+  background: #0284c7;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.cvat3dpro-yaw-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.cvat3dpro-yaw-actions .cvat3dpro-tag-btn {
+  flex: 1 1 auto;
+  justify-content: center;
+  padding: 0 5px;
+  font-size: 10px;
+}

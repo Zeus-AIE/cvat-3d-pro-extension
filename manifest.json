@@ -1,0 +1,75 @@
+{
+  "manifest_version": 3,
+  "name": "CVAT 3D Pro — UI, HUD, Smart Fit & 3D→2D Projection",
+  "version": "2.0.0",
+  "description": "Anti-flicker cuboid, độ sáng & 5 kiểu box, màu theo chiều cao, Smart Fit (T)/Yaw (Y)/Ground (B)/Prior/QA (Q), HUD & chiếu 3D→2D cho CVAT Online & Local.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "CVAT 3D Pro",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://cvat.edufun.ai/*",
+        "https://app.cvat.ai/*",
+        "https://*.cvat.ai/*",
+        "https://*/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://cvat.edufun.ai/*",
+        "https://app.cvat.ai/*",
+        "https://*.cvat.ai/*",
+        "https://*/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "css": [
+        "page/ui_styles.css"
+      ],
+      "js": [
+        "page/shared_math.js",
+        "page/cvat_bridge.js",
+        "page/cuboid_fx.js",
+        "page/point_cloud_fx.js",
+        "page/smart_tools.js",
+        "page/overlay3d_hud.js",
+        "page/ortho_gizmo.js",
+        "page/projection2d_overlay.js",
+        "page/keyboard_nudge.js",
+        "page/ui_panel.js",
+        "page/main.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ]
+}

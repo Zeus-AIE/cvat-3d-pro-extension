@@ -1,0 +1,690 @@
+/* Point Cloud Visual Effects Module (MAIN world)
+ * ZERO-SHARED-STATE Single-Pass GPU Uniform Architecture:
+ * - NEVER mutates mat.size, mat.vertexColors, mat.color, or geo.attributes.color (avoids host plugin_1 300ms interval fight!)
+ * - Stores extension colors & boost tiers in private vertex attributes (aC3pColor, aPointBoost)
+ * - Controls Point Size (uPointSizeMul), Brightness Tiers (uOutGain/uInGain/uSelGain/uBaseLift), and 6 Shapes (uPointShape) in GPU uniforms
+ * - Removes any stale coplanar overlay point clouds
+ */
+(() => {
+  const M = window.__CVAT3DPRO_MATH__;
+  const B = window.__CVAT3DPRO_BRIDGE__;
+  if (!M || !B) return;
+
+  const origColorCache = new WeakMap();
+  const heightColorCache = new WeakMap();
+  const whiteColorCache = new WeakMap();
+  const groundZCache = new WeakMap();
+  const shaderUniformsCache = new WeakMap();
+  const GROUND_MESH_NAME = 'cvat3dpro_ground_mesh';
+
+  let lastStateSig = '';
+  let lastFrameKey = '';
+  let lastHighlightMs = 0;
+  let isPointerDragging = false;
+  let dragDeferred = false;
+  let dragFlushTimer = null;
+  let listenersAttached = false;
+  let lastStoreForFlush = null;
+
+  function onPointerDownDrag(ev) {
+    const t = ev && ev.target;
+    if (
+      t &&
+      t.closest &&
+      t.closest('.cvat3dpro-sidebar-slot, .cvat3dpro-drawer, .cvat3dpro-dock, .cvat-objects-appearance-content, .cvat-objects-sidebar')
+    ) {
+      return;
+    }
+    isPointerDragging = true;
+    dragDeferred = false;
+  }
+
+  function onPointerEndDrag() {
+    if (!isPointerDragging) return;
+    isPointerDragging = false;
+    if (dragFlushTimer) {
+      clearTimeout(dragFlushTimer);
+      dragFlushTimer = null;
+    }
+    if (dragDeferred && lastStoreForFlush) {
+      dragDeferred = false;
+      lastHighlightMs = 0;
+      syncPointCloudFX(lastStoreForFlush, true);
+    }
+    dragDeferred = false;
+  }
+
+  function ensureDragListeners() {
+    if (listenersAttached) return;
+    window.addEventListener('pointerdown', onPointerDownDrag, true);
+    window.addEventListener('pointerup', onPointerEndDrag, true);
+    window.addEventListener('pointercancel', onPointerEndDrag, true);
+    window.addEventListener('blur', onPointerEndDrag);
+    listenersAttached = true;
+  }
+
+  function ensurePointBuffers(pointsObj) {
+    const geo = pointsObj && pointsObj.geometry;
+    if (!geo || !geo.getAttribute) return null;
+    const posAttr = geo.getAttribute('position');
+    if (!posAttr || !posAttr.array) return null;
+    const AttrCtor = posAttr.constructor;
+
+    if (!origColorCache.has(geo)) {
+      const hostColorAttr = geo.getAttribute('color');
+      let normalized;
+      if (hostColorAttr && hostColorAttr.array && hostColorAttr.array.length === posAttr.count * 3) {
+        normalized = M.normalizeBaseColors(hostColorAttr.array);
+      } else {
+        normalized = new Float32Array(posAttr.count * 3).fill(1.0);
+      }
+      origColorCache.set(geo, normalized);
+    }
+    const origColors = origColorCache.get(geo);
+
+    let customColorAttr = geo.getAttribute('aC3pColor');
+    if (!customColorAttr || !customColorAttr.array || customColorAttr.array.length !== posAttr.count * 3) {
+      const cArr = origColors.slice();
+      try {
+        customColorAttr = new AttrCtor(cArr, 3);
+        geo.setAttribute('aC3pColor', customColorAttr);
+      } catch {
+        return null;
+      }
+    }
+
+    let boostAttr = geo.getAttribute('aPointBoost');
+    if (!boostAttr || !boostAttr.array || boostAttr.array.length !== posAttr.count) {
+      const bArr = new Float32Array(posAttr.count);
+      try {
+        boostAttr = new AttrCtor(bArr, 1);
+        geo.setAttribute('aPointBoost', boostAttr);
+      } catch {
+        return null;
+      }
+    }
+
+    if (!groundZCache.has(geo)) {
+      groundZCache.set(geo, M.estimateGroundZ(posAttr.array));
+    }
+
+    return {
+      geo,
+      posAttr,
+      customColorAttr,
+      boostAttr,
+      origColors,
+      baseGroundZ: groundZCache.get(geo),
+    };
+  }
+
+  function resolveModeBaseColors(baseInfo, mode, effectiveGroundZ) {
+    const { geo, posAttr, origColors } = baseInfo;
+    if (mode === 'white') {
+      let w = whiteColorCache.get(geo);
+      if (!w || w.length !== origColors.length) {
+        w = new Float32Array(origColors.length).fill(1.0);
+        whiteColorCache.set(geo, w);
+      }
+      return w;
+    }
+    if (mode === 'height') {
+      const key = effectiveGroundZ.toFixed(2);
+      const cached = heightColorCache.get(geo);
+      if (cached && cached.key === key && cached.colors.length === origColors.length) {
+        return cached.colors;
+      }
+      const colors = M.computeHeightColors(posAttr.array, effectiveGroundZ);
+      heightColorCache.set(geo, { key, colors });
+      return colors;
+    }
+    return origColors;
+  }
+
+  function patchPointMaterialOnce(mat) {
+    if (!mat) return null;
+    if (shaderUniformsCache.has(mat)) {
+      return shaderUniformsCache.get(mat);
+    }
+
+    const uniforms = {
+      uPointSizeMul: { value: 1.0 },
+      uUseCustomColor: { value: 1.0 },
+      uPointShape: { value: 0.0 },
+      uHighlightOn: { value: 0.0 },
+      uOutGain: { value: 1.0 },
+      uInGain: { value: 1.0 },
+      uSelGain: { value: 1.0 },
+      uBaseLift: { value: 0.0 },
+    };
+
+    const prevOnBeforeCompile = typeof mat.onBeforeCompile === 'function' ? mat.onBeforeCompile : null;
+    mat.customProgramCacheKey = () => 'cvat3dpro_pts_v2';
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (prevOnBeforeCompile) {
+        try {
+          prevOnBeforeCompile.call(mat, shader, renderer);
+        } catch {
+          // ignore host hook errors
+        }
+      }
+      if (!shader || !shader.uniforms) return;
+      Object.keys(uniforms).forEach((k) => {
+        shader.uniforms[k] = uniforms[k];
+      });
+
+      let vs = shader.vertexShader || '';
+      if (!vs.includes('aC3pColor')) {
+        const vsHeader = [
+          'attribute vec3 aC3pColor;',
+          'attribute float aPointBoost;',
+          'uniform float uPointSizeMul;',
+          'uniform float uHighlightOn;',
+          'varying vec3 vC3pColor;',
+          'varying float vPointBoost;',
+        ].join('\n') + '\n';
+        vs = vs.includes('#include <common>')
+          ? vs.replace('#include <common>', `#include <common>\n${vsHeader}`)
+          : `${vsHeader}${vs}`;
+        const vsLogic = `
+vC3pColor = aC3pColor;
+vPointBoost = aPointBoost;
+gl_PointSize *= uPointSizeMul;
+if (uHighlightOn > 0.5) {
+  if (aPointBoost > 1.5) {
+    gl_PointSize = max(gl_PointSize * 1.42, 5.0);
+  } else if (aPointBoost > 0.5) {
+    gl_PointSize = max(gl_PointSize * 1.20, 3.8);
+  }
+}
+gl_PointSize = clamp(gl_PointSize, 1.0, 44.0);
+`;
+        if (vs.includes('#include <fog_vertex>')) {
+          vs = vs.replace('#include <fog_vertex>', `#include <fog_vertex>\n${vsLogic}`);
+        } else {
+          const idx = vs.lastIndexOf('}');
+          if (idx >= 0) vs = `${vs.slice(0, idx)}\n${vsLogic}\n${vs.slice(idx)}`;
+        }
+        shader.vertexShader = vs;
+      }
+
+      let fs = shader.fragmentShader || '';
+      if (!fs.includes('uUseCustomColor')) {
+        const fsHeader = [
+          'uniform float uUseCustomColor;',
+          'uniform float uPointShape;',
+          'uniform float uHighlightOn;',
+          'uniform float uOutGain;',
+          'uniform float uInGain;',
+          'uniform float uSelGain;',
+          'uniform float uBaseLift;',
+          'varying vec3 vC3pColor;',
+          'varying float vPointBoost;',
+        ].join('\n') + '\n';
+        fs = fs.includes('#include <common>')
+          ? fs.replace('#include <common>', `#include <common>\n${fsHeader}`)
+          : `${fsHeader}${fs}`;
+        const fsLogic = `
+if (uUseCustomColor > 0.5) {
+  diffuseColor.rgb = vC3pColor;
+}
+if (uPointShape > 0.5) {
+  vec2 c3pUv = gl_PointCoord * 2.0 - 1.0;
+  if (uPointShape < 1.5) {
+    if (dot(c3pUv, c3pUv) > 1.0) discard;
+  } else if (uPointShape < 2.5) {
+    float c3pD2 = dot(c3pUv, c3pUv);
+    if (c3pD2 > 1.0) discard;
+    diffuseColor.rgb *= (1.08 - c3pD2 * 0.45);
+  } else if (uPointShape < 3.5) {
+    if (abs(c3pUv.x) + abs(c3pUv.y) > 1.0) discard;
+  } else if (uPointShape < 4.5) {
+    float c3pR = length(c3pUv);
+    if (c3pR > 1.0 || c3pR < 0.46) discard;
+  } else {
+    if (min(abs(c3pUv.x), abs(c3pUv.y)) > 0.34) discard;
+  }
+}
+if (uHighlightOn > 0.5) {
+  if (vPointBoost > 1.5) {
+    diffuseColor.rgb = min(vec3(1.0), diffuseColor.rgb * uSelGain + vec3(0.08, 0.07, 0.03));
+  } else if (vPointBoost > 0.5) {
+    diffuseColor.rgb = min(vec3(1.0), diffuseColor.rgb * uInGain + vec3(0.02));
+  } else {
+    diffuseColor.rgb = min(vec3(1.0), diffuseColor.rgb * uOutGain);
+  }
+} else {
+  diffuseColor.rgb = min(vec3(1.0), diffuseColor.rgb * uOutGain + vec3(uBaseLift));
+}
+`;
+        if (fs.includes('#include <color_fragment>')) {
+          fs = fs.replace('#include <color_fragment>', `#include <color_fragment>\n${fsLogic}`);
+        } else {
+          const idx = fs.lastIndexOf('}');
+          if (idx >= 0) fs = `${fs.slice(0, idx)}\n${fsLogic}\n${fs.slice(idx)}`;
+        }
+        shader.fragmentShader = fs;
+      }
+    };
+
+    mat.needsUpdate = true;
+    shaderUniformsCache.set(mat, uniforms);
+    return uniforms;
+  }
+
+  function removeLegacyOverlays(view) {
+    if (!view || !view.scene || !Array.isArray(view.scene.children)) return;
+    const stale = view.scene.children.filter(
+      (c) => c && (c.name === 'cvat3dpro_hl_inside' || c.name === 'cvat3dpro_hl_selected'),
+    );
+    stale.forEach((c) => view.scene.remove(c));
+  }
+
+  function removeGroundMesh(scene) {
+    if (!scene || !Array.isArray(scene.children)) return;
+    const existing = scene.children.filter((c) => c && c.name === GROUND_MESH_NAME);
+    existing.forEach((m) => {
+      scene.remove(m);
+      try {
+        if (m.geometry && typeof m.geometry.dispose === 'function') m.geometry.dispose();
+        if (m.material && typeof m.material.dispose === 'function') m.material.dispose();
+      } catch {
+        // ignore dispose errors
+      }
+    });
+  }
+
+  function findTemplateMeshForGround(views, bag) {
+    if (bag && bag.cube && bag.cube.perspective && bag.cube.perspective.material) {
+      return bag.cube.perspective;
+    }
+    const drawn = (bag && bag.drawnObjects) || {};
+    for (const k of Object.keys(drawn)) {
+      const rec = drawn[k];
+      const m = rec && rec.cuboid && rec.cuboid.perspective;
+      if (m && m.material && !m.isLine && !m.isLineSegments) return m;
+    }
+    if (views && views.perspective && views.perspective.scene && Array.isArray(views.perspective.scene.children)) {
+      for (const c of views.perspective.scene.children) {
+        if (c && c.isMesh && c.material && c.name !== GROUND_MESH_NAME) return c;
+      }
+    }
+    return null;
+  }
+
+  function patchGroundMaterialOnce(mat, initOpacity, initColorRgb, initGridOn, initGridDensity) {
+    if (!mat) return null;
+    if (shaderUniformsCache.has(mat)) return shaderUniformsCache.get(mat);
+    const cRgb = initColorRgb || { r01: 34 / 255, g01: 211 / 255, b01: 238 / 255 };
+    const uniforms = {
+      uGroundOpacity: { value: initOpacity },
+      uGroundR: { value: cRgb.r01 },
+      uGroundG: { value: cRgb.g01 },
+      uGroundB: { value: cRgb.b01 },
+      uGroundGridOn: { value: initGridOn ? 1.0 : 0.0 },
+      uGroundGridDensity: { value: Math.max(0.25, Math.min(4.0, Number(initGridDensity) || 2.0)) },
+    };
+    mat.customProgramCacheKey = () => 'cvat3dpro_ground_v6';
+    mat.onBeforeCompile = (shader) => {
+      if (!shader || !shader.uniforms) return;
+      shader.uniforms.uGroundOpacity = uniforms.uGroundOpacity;
+      shader.uniforms.uGroundR = uniforms.uGroundR;
+      shader.uniforms.uGroundG = uniforms.uGroundG;
+      shader.uniforms.uGroundB = uniforms.uGroundB;
+      shader.uniforms.uGroundGridOn = uniforms.uGroundGridOn;
+      shader.uniforms.uGroundGridDensity = uniforms.uGroundGridDensity;
+      let vs = shader.vertexShader || '';
+      if (!vs.includes('vC3pGPos')) {
+        const vsHdr = 'attribute float aGroundFade;\nvarying vec3 vC3pGPos;\nvarying float vC3pGFade;\n';
+        vs = vs.includes('#include <common>')
+          ? vs.replace('#include <common>', `#include <common>\n${vsHdr}`)
+          : `${vsHdr}${vs}`;
+        const vsOut = '\nvC3pGPos = position;\nvC3pGFade = aGroundFade;\n';
+        if (vs.includes('#include <begin_vertex>')) {
+          vs = vs.replace('#include <begin_vertex>', `#include <begin_vertex>${vsOut}`);
+        } else {
+          const idx = vs.lastIndexOf('}');
+          if (idx >= 0) vs = `${vs.slice(0, idx)}${vsOut}${vs.slice(idx)}`;
+        }
+        shader.vertexShader = vs;
+      }
+      let fs = shader.fragmentShader || '';
+      if (!fs.includes('uGroundOpacity')) {
+        const fsHdr = 'uniform float uGroundOpacity;\nuniform float uGroundR;\nuniform float uGroundG;\nuniform float uGroundB;\nuniform float uGroundGridOn;\nuniform float uGroundGridDensity;\nvarying vec3 vC3pGPos;\nvarying float vC3pGFade;\n';
+        fs = fs.includes('#include <common>')
+          ? fs.replace('#include <common>', `#include <common>\n${fsHdr}`)
+          : `${fsHdr}${fs}`;
+        const fsBody = `
+float gOn = step(0.5, uGroundGridOn);
+float gDens = max(0.1, uGroundGridDensity);
+vec2 pFine = vC3pGPos.xy * gDens;
+vec2 fwFine = max(fwidth(pFine), vec2(0.002));
+vec2 gFine = abs(fract(pFine - 0.5) - 0.5) / fwFine;
+float fadeFine = 1.0 - smoothstep(0.35, 0.85, max(fwFine.x, fwFine.y));
+float lFine = (1.0 - min(min(gFine.x, gFine.y), 1.0)) * fadeFine * gOn;
+vec2 pMed = vC3pGPos.xy * (gDens * 0.25);
+vec2 fwMed = max(fwidth(pMed), vec2(0.002));
+vec2 gMed = abs(fract(pMed - 0.5) - 0.5) / fwMed;
+float fadeMed = 1.0 - smoothstep(0.45, 0.95, max(fwMed.x, fwMed.y));
+float lMed = (1.0 - min(min(gMed.x, gMed.y), 1.0)) * fadeMed * gOn;
+vec2 pMaj = vC3pGPos.xy * (gDens * 0.05);
+vec2 fwMaj = max(fwidth(pMaj), vec2(0.002));
+vec2 gMaj = abs(fract(pMaj - 0.5) - 0.5) / fwMaj;
+float lMaj = (1.0 - min(min(gMaj.x, gMaj.y), 1.0)) * gOn;
+float rDist = length(vC3pGPos.xy);
+float edgeFade = 1.0 - smoothstep(57.0, 63.0, rDist);
+vec3 baseCol = vec3(uGroundR, uGroundG, uGroundB) * diffuseColor.r;
+vec3 lineHighlight = mix(baseCol, vec3(1.0), 0.72);
+float lineMix = clamp(lFine * 0.24 + lMed * 0.42 + lMaj * 0.65, 0.0, 0.85);
+diffuseColor.rgb = mix(baseCol, lineHighlight, lineMix);
+float baseAlphaScale = mix(0.84, 0.72, gOn);
+diffuseColor.a = clamp(uGroundOpacity * (baseAlphaScale + lFine * 0.24 + lMed * 0.36 + lMaj * 0.52), 0.0, 0.96) * edgeFade * clamp(vC3pGFade, 0.0, 1.0);
+`;
+        if (fs.includes('#include <color_fragment>')) {
+          fs = fs.replace('#include <color_fragment>', `#include <color_fragment>\n${fsBody}`);
+        } else {
+          const idx = fs.lastIndexOf('}');
+          if (idx >= 0) fs = `${fs.slice(0, idx)}${fsBody}${fs.slice(idx)}`;
+        }
+        shader.fragmentShader = fs;
+      }
+    };
+    mat.needsUpdate = true;
+    shaderUniformsCache.set(mat, uniforms);
+    return uniforms;
+  }
+
+  function syncGroundPlaneMesh(views, bag, refCloud, settings) {
+    const perspScene = views && views.perspective && views.perspective.scene;
+    if (!perspScene) return;
+    if (!settings || !settings.showGroundPlane) {
+      removeGroundMesh(perspScene);
+      return;
+    }
+
+    const geo = refCloud && refCloud.geometry;
+    const posAttr = geo && geo.getAttribute && geo.getAttribute('position');
+    if (!posAttr || !posAttr.array) return;
+    const surface = M.getCachedGroundSurface(posAttr.array);
+    if (!surface || !surface.ok) {
+      removeGroundMesh(perspScene);
+      return;
+    }
+
+    const targetOpacity = Math.max(0.05, Math.min(0.95, Number(settings.groundPlaneOpacity) || 0.26));
+    const gCol = M.parseHexColorRgb(settings.groundPlaneColor);
+    const gridOn = settings.showGroundGrid !== false;
+    const gridDensity = Math.max(0.25, Math.min(4.0, Number(settings.groundGridDensity) || 2.0));
+    const zOffset = Number(settings.rangeRingGroundZOffset) || 0;
+    const existing = Array.isArray(perspScene.children)
+      ? perspScene.children.find((c) => c && c.name === GROUND_MESH_NAME)
+      : null;
+
+    if (existing && existing.userData && existing.userData.cvat3dproGeoRef === geo) {
+      if (existing.position) existing.position.z = zOffset;
+      if (existing.material) {
+        existing.material.opacity = targetOpacity;
+        const uniforms = shaderUniformsCache.get(existing.material);
+        if (uniforms) {
+          if (uniforms.uGroundOpacity) uniforms.uGroundOpacity.value = targetOpacity;
+          if (uniforms.uGroundR) uniforms.uGroundR.value = gCol.r01;
+          if (uniforms.uGroundG) uniforms.uGroundG.value = gCol.g01;
+          if (uniforms.uGroundB) uniforms.uGroundB.value = gCol.b01;
+          if (uniforms.uGroundGridOn) uniforms.uGroundGridOn.value = gridOn ? 1.0 : 0.0;
+          if (uniforms.uGroundGridDensity) uniforms.uGroundGridDensity.value = gridDensity;
+        } else if (existing.material.color && typeof existing.material.color.setHex === 'function') {
+          existing.material.color.setHex(gCol.hexInt);
+        }
+      }
+      return;
+    }
+
+    removeGroundMesh(perspScene);
+    const tplMesh = findTemplateMeshForGround(views, bag);
+    if (!tplMesh || typeof tplMesh.constructor !== 'function' || !tplMesh.material || typeof tplMesh.material.constructor !== 'function') {
+      return;
+    }
+
+    const meshData = M.buildGroundSurfaceMeshData(surface, { maxRadius: 63 });
+    if (!meshData || !meshData.positions || !meshData.positions.length) return;
+
+    try {
+      const GeoCtor = geo.constructor;
+      const AttrCtor = posAttr.constructor;
+      const gGeo = new GeoCtor();
+      gGeo.setAttribute('position', new AttrCtor(meshData.positions, 3));
+      gGeo.setAttribute('color', new AttrCtor(meshData.colors, 3));
+      if (meshData.alphas && meshData.alphas.length) {
+        gGeo.setAttribute('aGroundFade', new AttrCtor(meshData.alphas, 1));
+      }
+      if (typeof gGeo.computeBoundingSphere === 'function') gGeo.computeBoundingSphere();
+
+      const MatCtor = tplMesh.material.constructor;
+      const gMat = new MatCtor({
+        color: 0xffffff,
+        transparent: true,
+        opacity: targetOpacity,
+        depthWrite: false,
+        depthTest: true,
+        polygonOffset: true,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
+        side: 2,
+        vertexColors: true,
+      });
+      try {
+        patchGroundMaterialOnce(gMat, targetOpacity, gCol, gridOn, gridDensity);
+      } catch {
+        // Basic translucent vertex-colored fallback works even without custom shader
+        if (gMat.color && typeof gMat.color.setHex === 'function') gMat.color.setHex(gCol.hexInt);
+      }
+
+      const MeshCtor = tplMesh.constructor;
+      const gMesh = new MeshCtor(gGeo, gMat);
+      gMesh.name = GROUND_MESH_NAME;
+      gMesh.renderOrder = -1;
+      gMesh.frustumCulled = false;
+      gMesh.raycast = () => {}; // Never interfere with CVAT draw / box selection raycasting
+      if (gMesh.position) gMesh.position.z = zOffset;
+      gMesh.userData = { ...(gMesh.userData || {}), cvat3dproGeoRef: geo };
+      perspScene.add(gMesh);
+    } catch {
+      // ignore if host Three.js mock lacks Mesh constructor
+    }
+  }
+
+  function syncPointCloudFX(store, force = false) {
+    ensureDragListeners();
+    lastStoreForFlush = store;
+    const rt = B.get3DRuntime(store);
+    if (!rt) return;
+    const bag = B.findCanvas3DViewsAndObjects(rt.canvasInstance);
+    if (!bag || !bag.views || !bag.views.perspective) return;
+
+    const settings = B.getSettings();
+    const { views } = bag;
+    const perspClouds = B.findPointsObjectsInScene(views.perspective.scene);
+    if (!perspClouds.length) return;
+    const refCloud = perspClouds[0];
+    const refBaseInfo = ensurePointBuffers(refCloud);
+    if (!refBaseInfo) return;
+
+    const viewEntries = [
+      { key: 'perspective', view: views.perspective, isPersp: true },
+      { key: 'top', view: views.top, isPersp: false },
+      { key: 'side', view: views.side, isPersp: false },
+      { key: 'front', view: views.front, isPersp: false },
+    ].filter((e) => e.view && e.view.scene);
+
+    const mul = Math.max(0.5, Number(settings.pointSizeMultiplier) || 1.0);
+    // Dampen Top/Side/Front orthographic point magnification so ortho views stay crisp instead of blocky squares
+    const orthoMul = mul > 1.0 ? 1.0 + (mul - 1.0) * 0.35 : mul;
+    const pointBri = Math.max(0.4, Math.min(2.2, Number(settings.pointBrightness) || 1.0));
+    const shapeCode = Number(M.POINT_SHAPE_CODES && M.POINT_SHAPE_CODES[settings.pointShape]) || 0;
+    const colorMode = settings.pointColorMode || (settings.whitePointCloud ? 'white' : 'original');
+    const hlEnabled = Boolean(settings.highlightBoxPoints);
+    const tiers = M.computePointBrightnessTiers(pointBri, hlEnabled);
+
+    // 1. Remove legacy overlays, isolate only if ortho shares perspective's material object, and update ONLY uniforms!
+    //    NEVER write to mat.size, mat.vertexColors, mat.color, or geo.attributes.color!
+    const perspMats = new Set();
+    let clonedSharedOrthoMat = null;
+    for (const entry of viewEntries) {
+      removeLegacyOverlays(entry.view);
+      const clouds = B.findPointsObjectsInScene(entry.view.scene);
+      const viewMul = entry.isPersp ? mul : orthoMul;
+      for (const cloud of clouds) {
+        ensurePointBuffers(cloud);
+        let mat = cloud.material;
+        if (!mat) continue;
+
+        if (entry.isPersp) {
+          perspMats.add(mat);
+        } else if (perspMats.has(mat) && typeof mat.clone === 'function') {
+          if (!clonedSharedOrthoMat) {
+            clonedSharedOrthoMat = mat.clone();
+          }
+          cloud.material = clonedSharedOrthoMat;
+          mat = clonedSharedOrthoMat;
+        }
+
+        const uniforms = patchPointMaterialOnce(mat);
+        if (uniforms) {
+          uniforms.uPointSizeMul.value = viewMul;
+          uniforms.uUseCustomColor.value = 1.0;
+          uniforms.uPointShape.value = shapeCode;
+          uniforms.uHighlightOn.value = hlEnabled ? 1.0 : 0.0;
+          uniforms.uOutGain.value = tiers.outside;
+          uniforms.uInGain.value = tiers.inside;
+          uniforms.uSelGain.value = tiers.selected;
+          uniforms.uBaseLift.value = tiers.baseLift;
+        }
+      }
+    }
+
+    // 2. Recompute IN-PLACE private attributes (aC3pColor, aPointBoost) ONLY when cloud mode / hlEnabled / cuboids change
+    const cuboids = B.getCuboidsWithLiveTransforms(store, rt.canvasInstance);
+    const effGroundZ = refBaseInfo.baseGroundZ + (Number(settings.rangeRingGroundZOffset) || 0);
+    syncGroundPlaneMesh(views, bag, refCloud, settings);
+    const stateSig = `${colorMode}|${effGroundZ.toFixed(2)}|${hlEnabled ? 1 : 0}|${cuboids.map((c) => `${c.clientID}:${c.isActive ? 1 : 0}:${c.points.slice(0, 9).map((n) => n.toFixed(3)).join(',')}`).join(';')}`;
+    const frameKey = `${rt.job.id}:${rt.frameNumber}:${refCloud.geometry.uuid || refBaseInfo.posAttr.count}`;
+
+    if (!force && stateSig === lastStateSig && frameKey === lastFrameKey) {
+      return;
+    }
+
+    const now = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+    if (!force && isPointerDragging && frameKey === lastFrameKey && now - lastHighlightMs < 180) {
+      dragDeferred = true;
+      if (!dragFlushTimer) {
+        dragFlushTimer = setTimeout(() => {
+          dragFlushTimer = null;
+          if (lastStoreForFlush) syncPointCloudFX(lastStoreForFlush, true);
+        }, 200);
+      }
+      return;
+    }
+    dragDeferred = false;
+
+    lastHighlightMs = now;
+    lastStateSig = stateSig;
+    lastFrameKey = frameKey;
+
+    const uniqueInfos = [refBaseInfo];
+    const seenGeos = new Set([refBaseInfo.geo]);
+    for (const entry of viewEntries) {
+      for (const cloud of B.findPointsObjectsInScene(entry.view.scene)) {
+        const info = ensurePointBuffers(cloud);
+        if (info && !seenGeos.has(info.geo)) {
+          seenGeos.add(info.geo);
+          uniqueInfos.push(info);
+        }
+      }
+    }
+
+    if (!hlEnabled) {
+      for (const info of uniqueInfos) {
+        const bc = resolveModeBaseColors(info, colorMode, effGroundZ);
+        info.customColorAttr.array.set(bc);
+        info.boostAttr.array.fill(0.0);
+        info.customColorAttr.needsUpdate = true;
+        info.boostAttr.needsUpdate = true;
+      }
+      return;
+    }
+
+    const specs = cuboids.map((c) => ({
+      cx: c.points[0],
+      cy: c.points[1],
+      cz: c.points[2],
+      rx: c.points[3] || 0,
+      ry: c.points[4] || 0,
+      rz: c.points[5] || 0,
+      sx: c.points[6] || 1,
+      sy: c.points[7] || 1,
+      sz: c.points[8] || 1,
+      color: c.color,
+      selected: Boolean(c.isActive || c.isLive),
+    }));
+
+    for (const info of uniqueInfos) {
+      const bc = resolveModeBaseColors(info, colorMode, effGroundZ);
+      M.computeSinglePassPointHighlights(
+        info.posAttr.array,
+        bc,
+        info.customColorAttr.array,
+        info.boostAttr.array,
+        specs,
+      );
+      info.customColorAttr.needsUpdate = true;
+      info.boostAttr.needsUpdate = true;
+    }
+  }
+
+  function cleanupPointCloudFX(store) {
+    lastStateSig = '';
+    lastFrameKey = '';
+    dragDeferred = false;
+    const rt = B.get3DRuntime(store);
+    if (!rt) return;
+    const bag = B.findCanvas3DViewsAndObjects(rt.canvasInstance);
+    if (!bag || !bag.views) return;
+    [bag.views.perspective, bag.views.top, bag.views.side, bag.views.front].forEach((view) => {
+      if (!view || !view.scene) return;
+      removeLegacyOverlays(view);
+      removeGroundMesh(view.scene);
+      B.findPointsObjectsInScene(view.scene).forEach((cloud) => {
+        const mat = cloud.material;
+        const uniforms = mat ? shaderUniformsCache.get(mat) : null;
+        if (uniforms) {
+          uniforms.uPointSizeMul.value = 1.0;
+          uniforms.uUseCustomColor.value = 0.0;
+          uniforms.uPointShape.value = 0.0;
+          uniforms.uHighlightOn.value = 0.0;
+          uniforms.uOutGain.value = 1.0;
+          uniforms.uInGain.value = 1.0;
+          uniforms.uSelGain.value = 1.0;
+          uniforms.uBaseLift.value = 0.0;
+        }
+        const geo = cloud.geometry;
+        if (geo && origColorCache.has(geo)) {
+          const cca = geo.getAttribute('aC3pColor');
+          if (cca && cca.array) {
+            cca.array.set(origColorCache.get(geo));
+            cca.needsUpdate = true;
+          }
+          const ba = geo.getAttribute('aPointBoost');
+          if (ba && ba.array) {
+            ba.array.fill(0.0);
+            ba.needsUpdate = true;
+          }
+        }
+      });
+    });
+  }
+
+  window.__CVAT3DPRO_POINTFX__ = {
+    syncPointCloudFX,
+    cleanupPointCloudFX,
+  };
+})();
