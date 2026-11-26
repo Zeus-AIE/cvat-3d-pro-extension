@@ -326,6 +326,7 @@
       job,
       frameNumber: frame ? Number(frame.number) : 0,
       frameFilename: (frame && frame.filename) || '',
+      relatedFiles: frame ? Number(frame.relatedFiles || 0) : 0,
       states: (annotations && annotations.states) || [],
       activatedStateID: annotations ? annotations.activatedStateID : null,
       canvasInstance: canvas ? canvas.instance : null,

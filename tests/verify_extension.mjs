@@ -2215,6 +2215,7 @@ runTest('realtime_auto360_and_cvat_image_meta_projection', () => {
   };
 
   const body = makeEl('body');
+  body._rect = { left: 0, top: 0, width: 1400, height: 900 };
   const card = makeEl('div');
   card.className = 'cvat-context-image-wrapper';
   const hdr = makeEl('div');
@@ -2426,6 +2427,215 @@ runTest('assisted_tracking_auto_snap_to_nearby_object', () => {
   assert.ok(panelSrc.includes('Tự bắt Track') && panelSrc.includes('autoTrackOnFrameChange'));
   assert.ok(panelSrc.includes("'◎ Bắt'") && panelSrc.includes("'E'"));
   assert.ok(smartSrc.includes('computeTrackedBoxAlignment') && smartSrc.includes('scheduleAutoTrackForFrame'));
+});
+
+runTest('realtime_2d_camera_switch_resize_per_cam_and_hover', () => {
+  // 1. Per-camera offset sanitization & clamping
+  const sCam = M.sanitizeSettings({
+    auto360CamOffsets: {
+      CAM02: { yaw: 270, pitch: 40, fov: 30 },
+    },
+  });
+  assert.deepStrictEqual(sCam.auto360CamOffsets.cam02, { yaw: -90, pitch: 25, fov: 45 });
+
+  // 2. Single-card camera numbering uses totalCards (relatedFiles) azimuth
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam01', 0, 6, ['cam01']), 0);
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam02', 0, 6, ['cam02']), -60);
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam04', 0, 6, ['cam04']), 180);
+
+  // 3. Hover highlighting in drawProjectedCuboidsOnCanvas forces hover outline & label visibility
+  const camFront = M.buildAuto360CameraCalib(1920, 1020, 0, 90, 0);
+  const drawCalls = [];
+  const fakeCtx = {
+    save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+    stroke() { drawCalls.push(['stroke', this.strokeStyle, this.lineWidth]); },
+    fill() {},
+    setLineDash() {},
+    strokeRect(...a) { drawCalls.push(['strokeRect', this.strokeStyle, ...a]); },
+    fillRect() {},
+    fillText(...a) { drawCalls.push(['fillText', ...a]); },
+    measureText(t) { return { width: t.length * 7 }; },
+  };
+  M.drawProjectedCuboidsOnCanvas(
+    fakeCtx, 1920, 1020, camFront,
+    [{ clientID: 9, label: 'Car', color: '#52c41a', points: [15, 0, -0.5, 0, 0, 0, 4.5, 1.9, 1.55], occluded: false, isActive: false, isLive: false }],
+    '3d', true, { hoveredClientID: 9 },
+  );
+  assert.ok(drawCalls.some((c) => c[0] === 'strokeRect' && c[1] === '#22d3ee'), 'Hover highlight stroke must draw in cyan');
+  assert.ok(drawCalls.some((c) => c[0] === 'fillText' && String(c[1]).includes('#9')), 'Hovered compact box must show label badge');
+
+  // 4. Single ContextImage card switching cam01.jpg -> cam02.jpg, resize & per-camera nudge updates synchronously
+  const makeEl = (tag) => {
+    const classSet = new Set();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      get className() { return Array.from(classSet).join(' '); },
+      set className(v) {
+        classSet.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+      },
+      textContent: '',
+      children: [],
+      parentElement: null,
+      offsetParent: null,
+      offsetLeft: 0,
+      offsetTop: 0,
+      offsetWidth: 0,
+      offsetHeight: 0,
+      width: 0,
+      height: 0,
+      dataset: {},
+      style: {},
+      _attrs: {},
+      _ctxCalls: [],
+      _rect: { left: 100, top: 80, width: 320, height: 180 },
+      classList: {
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classSet.has(c)) classSet.delete(c);
+            else classSet.add(c);
+          } else if (force) classSet.add(c);
+          else classSet.delete(c);
+        },
+        contains(c) { return classSet.has(c); },
+      },
+      setAttribute(k, v) { this._attrs[k] = String(v); },
+      addEventListener() {},
+      removeEventListener() {},
+      closest(sel) {
+        const parts = sel.split(',').map((s) => s.trim().replace(/^\./, ''));
+        let cur = el;
+        while (cur) {
+          if (parts.some((p) => (cur.className || '').split(/\s+/).includes(p))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      appendChild(ch) { ch.parentElement = el; el.children.push(ch); return ch; },
+      append(...args) { args.forEach((a) => el.appendChild(a)); },
+      remove() {
+        if (el.parentElement) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+          el.parentElement = null;
+        }
+      },
+      getBoundingClientRect() { return el._rect; },
+      getContext() {
+        return {
+          clearRect(...a) { el._ctxCalls.push(['clearRect', ...a]); },
+          save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+          stroke() { el._ctxCalls.push(['stroke']); },
+          fill() {},
+          setLineDash() {},
+          strokeRect(...a) { el._ctxCalls.push(['strokeRect', ...a]); },
+          fillRect() {},
+          fillText(...a) { el._ctxCalls.push(['fillText', ...a]); },
+          measureText(t) { return { width: t.length * 7 }; },
+        };
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const matchSel = (node, s) => s.split(',').some((part) => {
+          const t = part.trim();
+          const cls = (node.className || '').split(/\s+/);
+          if (t === '.cvat-context-image-header') return cls.includes('cvat-context-image-header');
+          if (t === '.cvat-context-image-wrapper') return cls.includes('cvat-context-image-wrapper');
+          if (t === 'canvas.cvat3dpro-proj2d-canvas') return node.tagName === 'CANVAS' && cls.includes('cvat3dpro-proj2d-canvas');
+          if (t === '.cvat3dpro-proj-controls') return cls.includes('cvat3dpro-proj-controls');
+          if (t === '.cvat3dpro-proj-nudge') return cls.includes('cvat3dpro-proj-nudge');
+          if (t === 'canvas.cvat-cuboid-projection-overlay' || t === 'canvas.cvat-cuboid-projection-overlay, .cvat-context-image-proj-controls') {
+            return (node.tagName === 'CANVAS' && cls.includes('cvat-cuboid-projection-overlay')) || cls.includes('cvat-context-image-proj-controls');
+          }
+          if (t.includes(':not(.cvat3dpro-proj2d-canvas)')) {
+            return node.tagName === 'CANVAS' && !cls.includes('cvat3dpro-proj2d-canvas') && !cls.includes('cvat-cuboid-projection-overlay');
+          }
+          return false;
+        });
+        const walk = (node) => {
+          for (const ch of node.children) {
+            if (matchSel(ch, sel)) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return res;
+      },
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  body._rect = { left: 0, top: 0, width: 1400, height: 900 };
+  const card = makeEl('div');
+  card.className = 'cvat-context-image-wrapper';
+  const hdr = makeEl('div');
+  hdr.className = 'cvat-context-image-header';
+  hdr.textContent = 'cam01.jpg';
+  const origCanvas = makeEl('canvas');
+  origCanvas.width = 1920;
+  origCanvas.height = 1020;
+  origCanvas._rect = { left: 100, top: 80, width: 320, height: 180 };
+  card.append(hdr, origCanvas);
+  body.appendChild(card);
+
+  const liveSettings = M.sanitizeSettings({ auto360Fallback: true, auto360FovDeg: 90 });
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: () => 1,
+    document: {
+      body,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createElement: (t) => makeEl(t),
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      storageGet: async () => ({}),
+      storageSet: async () => true,
+      fetchLocalHttp: async () => ({ ok: false }),
+      get3DRuntime: () => ({ frameFilename: 'f001.pcd', relatedFiles: 6, activatedStateID: 1, canvasInstance: {} }),
+      getSettings: () => liveSettings,
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [
+        { clientID: 1, label: 'Car', color: '#22d3ee', points: [15, 0, -0.5, 0, 0, 0, 4.5, 1.9, 1.55], occluded: false, isActive: true, isLive: false },
+      ],
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), sb);
+
+  // Render on cam01 (front, sees box at [15, 0])
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true);
+  assert.deepStrictEqual(Array.from(sb.__CVAT3DPRO_PROJ2D__.getActiveCameraKeys()), ['cam01']);
+  assert.strictEqual(hdr.querySelectorAll('.cvat3dpro-proj-nudge').length, 2);
+
+  // Switch ContextImage dropdown to cam02 (now facing -60 deg, box [15, 0] is still inside FOV vs switching key)
+  hdr.textContent = 'cam02.jpg';
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true, 'Switching camera image on same frame must trigger immediate re-projection');
+  assert.deepStrictEqual(Array.from(sb.__CVAT3DPRO_PROJ2D__.getActiveCameraKeys()), ['cam02']);
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), false);
+
+  // Split-pane resize without canvas pixel-size change must reposition overlay immediately
+  origCanvas._rect = { left: 220, top: 120, width: 400, height: 225 };
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true, 'Panel split/resize must resync overlay bounds synchronously');
+  const ov = card.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  assert.strictEqual(ov.style.left, '220px');
+  assert.strictEqual(ov.style.width, '400px');
+
+  // Verify clean concise README without developer changelog phrases
+  const readmeSrc = fs.readFileSync(path.join(EXT_DIR, 'README.md'), 'utf8');
+  assert.ok(!readmeSrc.includes('Sutherland-Hodgman') && !readmeSrc.includes('Zhang Closeness') && !readmeSrc.includes('aC3pColor'));
 });
 
 await Promise.all(pendingTests);

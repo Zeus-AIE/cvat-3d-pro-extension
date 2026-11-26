@@ -46,6 +46,7 @@
     auto360FovDeg: 90,
     auto360YawOffsetDeg: 0,
     auto360PitchDeg: 0,
+    auto360CamOffsets: {},
   };
 
   const BOX_EDGES = [
@@ -164,6 +165,31 @@
       auto360FovDeg: Number.isFinite(auto360Fov) ? Math.max(45, Math.min(145, Math.round(auto360Fov * 10) / 10)) : d.auto360FovDeg,
       auto360YawOffsetDeg: Number.isFinite(auto360Yaw) ? normalizeYawDeg(auto360Yaw) : d.auto360YawOffsetDeg,
       auto360PitchDeg: Number.isFinite(auto360Pitch) ? Math.max(-25, Math.min(25, Math.round(auto360Pitch * 10) / 10)) : d.auto360PitchDeg,
+      auto360CamOffsets: (() => {
+        const out = {};
+        if (raw.auto360CamOffsets && typeof raw.auto360CamOffsets === 'object') {
+          let cnt = 0;
+          for (const [k, v] of Object.entries(raw.auto360CamOffsets)) {
+            if (cnt >= 32) break;
+            if (!v || typeof v !== 'object') continue;
+            const ck = String(k || '').trim().toLowerCase().slice(0, 40);
+            if (!ck) continue;
+            const entry = {};
+            if (v.yaw !== undefined && Number.isFinite(Number(v.yaw))) entry.yaw = normalizeYawDeg(Number(v.yaw));
+            if (v.pitch !== undefined && Number.isFinite(Number(v.pitch))) {
+              entry.pitch = Math.max(-25, Math.min(25, Math.round(Number(v.pitch) * 10) / 10));
+            }
+            if (v.fov !== undefined && Number.isFinite(Number(v.fov))) {
+              entry.fov = Math.max(45, Math.min(145, Math.round(Number(v.fov) * 10) / 10));
+            }
+            if (Object.keys(entry).length > 0) {
+              out[ck] = entry;
+              cnt++;
+            }
+          }
+        }
+        return out;
+      })(),
     };
   }
 
@@ -1720,13 +1746,23 @@
 
     let n = Math.max(1, Number(totalCards) || 1);
     let idx = Math.max(0, Number(cardIndex) || 0);
-    if (Array.isArray(allCamKeys) && allCamKeys.length > 0 && key) {
-      const sorted = Array.from(new Set(allCamKeys.map((k) => String(k || '').toLowerCase()).filter(Boolean)))
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-      const found = sorted.indexOf(key);
+    const uniqueKeys = Array.isArray(allCamKeys)
+      ? Array.from(new Set(allCamKeys.map((k) => String(k || '').toLowerCase()).filter(Boolean)))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+      : [];
+    if (uniqueKeys.length > 1 && key) {
+      const found = uniqueKeys.indexOf(key);
       if (found >= 0) {
         idx = found;
-        n = sorted.length;
+        n = Math.max(n, uniqueKeys.length);
+      }
+    } else if (n > 1 && key) {
+      const numMatch = key.match(/(?:cam(?:era)?|image)[_-]?0*(\d+)/) || key.match(/(\d+)$/);
+      if (numMatch) {
+        const parsedIdx = Number(numMatch[1]);
+        if (Number.isFinite(parsedIdx) && parsedIdx >= 1) {
+          idx = (parsedIdx - 1) % n;
+        }
       }
     }
     return normalizeYawDeg(-idx * (360 / n));
@@ -1854,6 +1890,7 @@
     }
     const showDistance = options.showDistanceToEgo !== false;
     const outOfRangeM = Number(options.highlightOutOfRangeM || 0);
+    const hoveredClientID = options.hoveredClientID !== undefined ? options.hoveredClientID : null;
     const srcW = Math.max(1, (cam.size && cam.size[0]) || canvasWidth);
     const srcH = Math.max(1, (cam.size && cam.size[1]) || canvasHeight);
     const scaleX = canvasWidth / srcW;
@@ -1944,7 +1981,8 @@
     for (const p of prepared) {
       const { item } = p;
       const baseColor = item.isLive ? '#faad14' : (item.color || '#52c41a');
-      const highlight = item.isActive || item.isLive;
+      const isHovered = hoveredClientID !== null && item.clientID !== null && item.clientID === hoveredClientID;
+      const highlight = item.isActive || item.isLive || isHovered;
 
       if (mode === '3d' || mode === '3d+2d') {
         const frontPts = [];
@@ -2012,12 +2050,18 @@
         ctx.save();
         if (mode === '3d+2d') ctx.setLineDash([6, 4]);
         if (highlight) {
-          ctx.strokeStyle = '#ffffff';
+          ctx.strokeStyle = isHovered ? '#22d3ee' : '#ffffff';
           ctx.lineWidth = mode === '2d' ? lwBase + 1.8 : lwBase + 1.2;
           ctx.strokeRect(p.minX, p.minY, p.maxX - p.minX, p.maxY - p.minY);
         }
-        ctx.strokeStyle = highlight ? '#faad14' : baseColor;
+        ctx.strokeStyle = isHovered ? '#22d3ee' : (highlight ? '#faad14' : baseColor);
         ctx.lineWidth = mode === '2d' ? (highlight ? lwBase + 0.6 : lwBase) : (highlight ? 1.8 : 1.2);
+        ctx.strokeRect(p.minX, p.minY, p.maxX - p.minX, p.maxY - p.minY);
+        ctx.restore();
+      } else if (isHovered) {
+        ctx.save();
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = lwBase + 2.0;
         ctx.strokeRect(p.minX, p.minY, p.maxX - p.minX, p.maxY - p.minY);
         ctx.restore();
       }

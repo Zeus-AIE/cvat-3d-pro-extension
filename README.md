@@ -1,232 +1,122 @@
 <div align="center">
-  <img src="icons/icon128.png" width="76" height="76" alt="CVAT 3D Pro Icon" />
+  <img src="icons/icon128.png" width="76" height="76" alt="CVAT 3D Pro" />
   <h1>CVAT 3D Pro</h1>
-  <p><strong>Extension gán nhãn 3D Point Cloud Cuboid hiệu suất cao cho CVAT (Online &amp; Local)</strong></p>
+  <p><strong>Bộ công cụ gán nhãn 3D Point Cloud Cuboid chuyên sâu và chiếu 3D → 2D theo thời gian thực cho CVAT</strong></p>
   <p>
-    <code>Manifest V3</code> · <code>Chrome / Edge / Brave</code> · <code>Zero-Flicker GPU Shader</code> · <code>Instant 3D → 2D Projection</code>
+    <code>Chrome / Edge / Brave</code> · <code>Manifest V3</code> · <code>3D → 2D Realtime</code> · <code>CVAT Local &amp; Online</code>
   </p>
 </div>
 
 ---
 
-## Mục lục
-
-1. [Tính năng nổi bật](#1-tính-năng-nổi-bật)
-2. [Hướng dẫn cài đặt](#2-hướng-dẫn-cài-đặt)
-3. [Cấu hình chiếu 3D → 2D cho CVAT Local](#3-cấu-hình-chiếu-3d--2d-cho-cvat-local)
-4. [Hướng dẫn sử dụng chi tiết](#4-hướng-dẫn-sử-dụng-chi-tiết)
-5. [Bảng phím tắt](#5-bảng-phím-tắt)
-6. [Kiểm thử & Cấu trúc mã nguồn](#6-kiểm-thử--cấu-trúc-mã-nguồn)
-7. [Xử lý sự cố thường gặp](#7-xử-lý-sự-cố-thường-gặp)
-
----
-
 ## 1. Tính năng nổi bật
 
-- **Hiển thị Point Cloud & Cuboid mượt theo VSync không chớp nháy**:
-  - Patch GPU shader trực tiếp qua vertex attributes riêng (`aC3pColor`, `aPointBoost`) và uniforms, tuyệt đối không ghi đè state render gốc của host.
-  - Hỗ trợ **3 chế độ màu Cloud** (`Màu gốc`, `Trắng #FFF`, `Theo chiều cao Z`), **6 hình dạng điểm** (`Vuông`, `Tròn`, `Tròn mờ`, `Thoi`, `Vòng rỗng`, `Dấu cộng`), chỉnh **Cỡ Pt** (`0.5–8×`) và **Sáng** (`0.4–2.2×`) có nâng sáng phân tầng điểm trong box.
-  - **5 kiểu hiển thị Cuboid**: `Khối (Chống chớp)`, `Khung dây`, `8 Góc (L)`, `Khung đáy`, `Neon phát sáng`.
-- **Mặt đất giả V5 & Lưới ô vuông (`⊞ Nền [Z]`)**:
-  - Lưới địa hình mật độ cao `127×127` (bán kính `63 m`), lọc đa tỉ lệ loại bỏ gai nhô từ cản xe/vỉa hè trong khi bám sát mặt đường.
-  - Tùy chỉnh màu nền, độ mờ (`0.05–0.95`), bật/tắt lưới ô vuông (`⊞ Ô / ☐ Ô`), chỉnh mật độ lưới (`0.25–4.0 ô/m`), bù cao độ `Z+`, đồng bộ dải chân trời trên `Side` & `Front`.
-- **Cảnh báo lún đất theo thời gian thực (`Báo lún đất`)**:
-  - Cắt mặt phẳng (Sutherland-Hodgman) ở cả 3 khung nhìn `Perspective`, `Side`, `Front` để tô cảnh báo riêng phần cuboid bị chìm dưới mặt đường (`3–12 cm` cam, `> 12 cm` đỏ, viền mực nước và nhãn `⬇ -XXcm`).
-- **Khóa trục X / Y / Z trên Top / Side / Front (`Khóa trục X/Y/Z`)**:
-  - Nút kéo gọn đặt **bên ngoài cạnh hộp**, giữ trống hoàn toàn vùng điểm bên trong để canh sát cạnh.
-  - Di chuyển đồng bộ khung cuboid cùng 4 chấm đỏ resize và chấm xanh xoay tức thì theo từng khung hình; giữ `Shift` để kéo siêu mịn `5×`, tự hít mặt đất trên trục `Z` (`Alt` để bỏ qua tạm thời, double-click `Z` để chạm đất ngay), `Esc` để hủy kéo.
-- **Hướng tạo hộp mới theo Guideline (`Hướng:`) & Xoay nhanh**:
-  - Tự xoay khung xem trước (`DRAW`) lẫn cuboid mới tạo theo góc đặt sẵn (`0°`, `+90°`, `-90°`, `180°`, hoặc nhập bất kỳ `-180°..+180°` / lấy góc từ hộp mẫu). Không tác động tới frame cũ hay thao tác Undo/Redo.
-- **Bộ công cụ gán nhãn thông minh (hỗ trợ `Ctrl+Z`)**:
-  - `⊹ Fit [T]` (lọc voxel 3D liên thông theo không gian, giữ nguyên đầu/đuôi xe buýt/xe tải dài có điểm thưa và đo chiều cao sát mặt đường → nóc), `⌖ Yaw [Y]` (Zhang Closeness bất biến, không bị trôi hướng về phía ego khi bấm lặp lại), `↓ Đất [B / Shift+B]`, `◫ Prior [W]`, `⇄ Track [S]`, `✓ QA [Q]`, `✕ >50m`.
-- **Chiếu 3D → 2D tức thì không cần nạp file cho CVAT Local**:
-  - Mặc định bật **Auto 360°** tự ước lượng chiếu ngay khi mở job chưa có `calib.json`, đồng bộ tức thì (vẽ lại đồng bộ ngay khi tạo/sửa box và bám nhịp VSync màn hình khi kéo tay cầm — không bị giới hạn tốc độ khung hình) trên cả Camera 2D chính lẫn Gallery; hỗ trợ tinh chỉnh live `Yaw°`, `FOV°`, `Pitch°`.
-  - Tự động nâng cấp sang chiếu chính xác khi có file `calib.json` / `cvat-image-meta` (`3×4` extrinsic) hoặc chạy Local Calib Server (`tools/calib_server.py`); tự động ẩn tab `2D` trên CVAT Online.
+- **Chiếu 3D → 2D theo thời gian thực cho CVAT Local**:
+  - Tự động chiếu hộp 3D (khung dây, mặt đầu xe, hướng mũi tên, hộp bao 2D, khoảng cách và cảnh báo tầm xa) lên các khung ảnh camera 2D ngay khi bạn vẽ mới, kéo, xoay hoặc chỉnh kích thước hộp 3D.
+  - Hỗ trợ **Auto 360°** chạy ngay lập tức không cần chuẩn bị file calib, cho phép xoay tinh chỉnh chung hoặc xoay nhanh từng góc camera ngay trên tiêu đề ảnh; tự động nâng cấp lên độ chính xác cao khi nạp `calib.json` hoặc kết nối Calib Server.
+  - Cho phép rê chuột xem nổi bật đối tượng, bấm chọn nhanh hoặc nháy đúp vào hộp trên ảnh 2D để khóa tiêu điểm tới đúng cuboid 3D tương ứng.
+- **Mặt đất tham chiếu & Nghiêng hộp bám dốc tự động**:
+  - Hiển thị lớp mặt đất ảo cùng lưới ô vuông có thể tùy chỉnh màu sắc, độ trong suốt, mật độ ô lưới và cao độ `Z+`.
+  - Cảnh báo trực quan phần hộp bị chìm dưới mặt đường ở cả góc nhìn 3D (`Perspective`), nhìn ngang (`Side`) và chính diện (`Front`).
+  - Hỗ trợ **nghiêng hộp theo độ dốc và nghiêng ngang của mặt đường** để cả 4 góc đáy bám sát địa hình thực tế, tránh lún hoặc hở góc trên đường dốc.
+- **Khóa trục X / Y / Z đặt ngoài khung hộp**:
+  - Đặt bộ tay cầm riêng từng trục (`X` đỏ, `Y` xanh lá, `Z` xanh dương) gọn ở mép ngoài cạnh hộp trên các góc nhìn `Top / Side / Front`, giữ thoáng hoàn toàn phần điểm bên trong.
+  - Di chuyển đồng bộ khối hộp cùng toàn bộ các điểm điều chỉnh, giữ `Shift` để căn tinh mịn, nháy đúp nút `Z` để chạm đất ngay.
+- **Hướng tạo hộp mới & Bộ công cụ gán nhãn thông minh**:
+  - Đặt trước góc hướng tạo hộp (`0°`, `+90°`, `-90°`, `180°` hoặc góc bất kỳ) để hộp mới sinh ra khớp ngay chiều xe quy định của dự án.
+  - Tích hợp **Fit sát điểm (`T`)**, **Căn thẳng hướng (`Y`)**, **Bám đất (`B`)**, **Áp kích thước chuẩn theo nhãn (`W`)**, **Đồng bộ kích thước theo Track (`S`)**, **Trợ lý bắt vật thể Track (`E` & tự bám khi sang frame mới)**, và **Kiểm lỗi nhanh (`Q`)**.
+- **Hiển thị Point Cloud & Cuboid ổn định, sắc nét**:
+  - Đổi 3 chế độ màu point cloud (`Màu gốc`, `Trắng #FFF`, `Theo chiều cao Z`), 6 hình dạng điểm, cỡ điểm, độ sáng làm nổi bật điểm nằm trong hộp, cùng 5 kiểu hiển thị hộp không gây chớp nháy.
 
 ---
 
-## 2. Hướng dẫn cài đặt
+## 2. Cài đặt Extension
 
-### Yêu cầu
-- Trình duyệt nhân Chromium: **Google Chrome**, **Microsoft Edge**, hoặc **Brave** (phiên bản hỗ trợ Manifest V3).
-
-### Các bước cài đặt Extension
-1. Tải mã nguồn về máy bằng Git hoặc tải file ZIP từ GitHub rồi giải nén vào một thư mục cố định (không xóa thư mục sau khi nạp):
+1. Tải mã nguồn về máy bằng Git (hoặc tải file ZIP rồi giải nén vào một thư mục cố định):
    ```bash
    git clone https://github.com/Zeus-AIE/cvat-3d-pro-extension.git
    ```
-2. Mở trình duyệt và truy cập:
-   - Chrome: `chrome://extensions`
-   - Edge: `edge://extensions`
-3. Bật công tắc **Developer mode** (Chế độ dành cho nhà phát triển) ở góc phải trên.
-4. Bấm **Load unpacked** (Tải tiện ích đã giải nén) và chọn thư mục `cvat-3d-pro-extension`.
-5. Ghim biểu tượng **CVAT 3D Pro** lên thanh công cụ trình duyệt để bật/tắt nhanh và kiểm tra kết nối Calib Server.
-6. Mở trang công việc gán nhãn 3D trên CVAT và tải lại trang (`Ctrl + R` hoặc `F5`). Bảng điều khiển **3D Pro** sẽ tự động xuất hiện ở thanh phải (`Appearance`) và thanh công cụ nổi ở đỉnh khung nhìn **Perspective**.
+2. Mở trình duyệt và truy cập `chrome://extensions` (Google Chrome / Brave) hoặc `edge://extensions` (Microsoft Edge).
+3. Bật **Developer mode** (Chế độ dành cho nhà phát triển).
+4. Chọn **Load unpacked** (Tải tiện ích đã giải nén) và trỏ vào thư mục `cvat-3d-pro-extension`.
+5. Mở job gán nhãn 3D trên CVAT và tải lại trang (`F5`). Thanh công cụ nhanh sẽ xuất hiện ở phía trên khung 3D, cùng bảng điều khiển **3D Pro** ở cột `Appearance` bên phải.
 
-### Cập nhật phiên bản mới
-1. Chạy `git pull` (hoặc giải nén đè phiên bản mới vào cùng thư mục).
-2. Vào `chrome://extensions` → bấm nút **Reload (↻)** trên thẻ **CVAT 3D Pro**.
-3. Tải lại tab CVAT (`F5`).
+> **Cập nhật phiên bản mới**: Chạy `git pull` (hoặc giải nén đè phiên bản mới), sau đó vào `chrome://extensions` → bấm **Reload (↻)** trên thẻ **CVAT 3D Pro** rồi tải lại tab CVAT (`F5`).
 
 ---
 
-## 3. Cấu hình chiếu 3D → 2D tức thì trên CVAT Local
+## 3. Hướng dẫn sử dụng
 
-Extension đồng bộ **tức thì không cần nạp file** (mọi thay đổi tạo/sửa cuboid trên giao diện 3D được chiếu ngay lên các ảnh Camera 360° ở tab/góc nhìn 2D trong cùng khung hình VSync mà không bị giới hạn tốc độ khung hình):
+### Thanh công cụ nhanh trên khung 3D
 
-### Mặc định — Auto 360° (Không cần chuẩn bị file)
-- Ngay khi mở task CVAT Local có ảnh camera 360°/đa hướng nhưng chưa có `calib.json`, extension tự bật **Auto 360°** (hiển thị nhãn `360·3D+2D` trên góc ảnh) và chiếu trực tiếp khung 3D lên ảnh camera 2D.
-- Mở tab **2D** ở bảng **3D Pro** bên phải để tinh chỉnh trực tiếp **`Yaw°`** (`0° / +90° / -90° / 180°` hoặc nhập tay), **`FOV°`** (`45–145°`), và **`Pitch°`** (`-25°..+25°`) khớp với góc lắp camera thực tế của xe.
+| Nút | Phím tắt | Công dụng |
+| :--- | :--- | :--- |
+| **`⊹ Fit`** | `T` | Tự co giãn hộp ôm sát cụm điểm đối tượng bên trong và bám mặt đất |
+| **`⌖ Yaw`** | `Y` | Tự xoay góc hướng của hộp thẳng hàng theo cạnh đối tượng |
+| **`↓ Đất`** | `B` / `Shift+B` | Đặt đáy hộp sát mặt đất và tự nghiêng theo dốc (`Shift` = áp dụng cả frame) |
+| **`⊞ Nền`** | `Z` | Bật hoặc tắt lớp mặt đất tham chiếu và lưới ô vuông |
+| **`↻ 180°`** | `R` | Lật ngược đầu hộp `180°` (`Shift+R`: `+90°`, `Alt+R`: `-90°`) |
+| **`◫ Prior`** | `W` / `Shift+W` | Áp kích thước chuẩn theo nhãn (`Car`, `Bus`, `Truck`, `Pedestrian`...) |
+| **`⇄ Track`** | `S` / `Shift+S` | Đồng bộ kích thước `Dài×Rộng×Cao` cho toàn bộ keyframe cùng Tracking ID |
+| **`◎ Bắt`** | `E` / `Shift+E` | Dịch chuyển hộp vào đúng cụm điểm đối tượng lân cận khớp kích thước |
+| **`✓ QA`** | `Q` | Lần lượt nhảy tới các hộp nghi lỗi (trống điểm, bay, lún đất, ngoài tầm, chồng lấn) |
+| **`✕ >50m`** | — | Xóa hàng loạt các hộp nằm ngoài bán kính cảnh báo (có xác nhận) |
 
-### Nâng cấp lên Calib chuẩn theo ống kính (tùy chọn)
-Bạn có thể nạp thêm calib thật bất kỳ lúc nào (extension tự nâng cấp từ `Auto 360°` sang `Calib chuẩn`):
+### Bảng điều khiển bên phải (`Appearance → 3D Pro`)
 
-#### Cách A — Nạp trực tiếp file `calib.json` trên trình duyệt (Offline, không cần chạy server)
-1. Mở tab **2D** ngay trong bảng **3D Pro** ở thanh bên phải.
-2. Bấm nút **`↑ calib.json`** và chọn một hoặc nhiều file `.json` hiệu chuẩn (hỗ trợ cả chuẩn `cameras`, `calib`/`cam_to_velo`, và chuẩn **`cvat-image-meta`** ma trận `3×4`).
-3. Extension tự lưu cấu hình vào `chrome.storage.local` để dùng cho những lần mở lại.
-4. Trên góc phải mỗi khung ảnh Camera 2D sẽ xuất hiện cụm điều khiển **`◎`** (bật/tắt nhanh) và **`3D+2D`** (chuyển đổi giữa `3D+2D` → `3D` → `2D` → `OFF`).
+#### Tab Hiển thị
+1. **Cloud, Hình điểm & Kiểu Box**: Chọn cách tô màu điểm (`Màu gốc`, `Trắng`, `Theo chiều cao`), hình dạng điểm, kiểu vẽ cuboid và kéo thanh trượt **Cỡ Pt / Sáng**.
+2. **Nền đất giả & Nghiêng theo dốc**:
+   - Bật **Nền đất giả** để hiện bảng chọn màu nền, bật/tắt lưới ô (`⊞ Ô`), chỉnh mật độ ô/m, độ mờ (`Mờ`) và nâng hạ cao độ nền (`Z+`).
+   - Bật **Báo lún đất** để tô màu cảnh báo khi cạnh/góc hộp chìm xuống dưới mặt đường (`> 3 cm`).
+   - Bật **Nghiêng theo dốc** để các thao tác `B`, `T`, `W`, `E` tự cân chỉnh độ nghiêng dọc/ngang khớp mặt đường dốc.
+3. **Khóa trục X/Y/Z**: Bật tay cầm ngoài cạnh ở góc nhìn `Top / Side / Front`:
+   - Kéo theo từng trục riêng biệt, không bị lệch sang trục còn lại.
+   - Giữ **`Shift`** để di chuyển tinh mịn `5×`; giữ **`Alt`** khi kéo `Z` để bỏ qua hít mặt đất tạm thời; nhấn **`Esc`** để hủy thao tác kéo.
+4. **Hướng tạo hộp mới (`Hướng:`)**: Chọn sẵn góc (`0°`, `+90°`, `-90°`, `180°`) hoặc bấm **`⌖ Lấy góc`** từ một hộp chuẩn để mọi hộp tạo mới tự xoay đúng chiều quy định.
+5. **Tự bắt Track**: Khi bật, mỗi lần chuyển sang frame tiếp theo, các Track chưa gắn keyframe sẽ tự dịch chuyển theo cụm điểm của đối tượng tương ứng.
 
-#### Cách B — Chạy Local Calib Server đi kèm (tự động nâng cấp & nạp theo từng Sequence/Frame)
-Phù hợp khi dự án có nhiều sequence (`sequence_01/`, `sequence_02/`, ...), mỗi thư mục chứa một file `calib.json`:
+#### Tab `2D` — Chiếu 3D → 2D trên CVAT Local
 
-1. Chuẩn bị Python 3 (không cần cài thêm thư viện ngoài):
-   ```bash
-   python tools/calib_server.py --data /duong/dan/thu_muc_du_lieu --port 5055
-   ```
-   Cấu trúc thư mục dữ liệu hỗ trợ:
-   ```text
-   thu_muc_du_lieu/
-   ├── calib.json                 # (tùy chọn) dùng chung nếu không chia sequence
-   ├── sequence_01/calib.json
-   └── sequence_02/calib.json
-   ```
-2. Bấm icon **CVAT 3D Pro** trên thanh trình duyệt → nhấn **Ping** để xác nhận trạng thái **`Sẵn sàng`**.
+- **Chế độ mặc định (Auto 360° — Không cần file calib)**:
+  - Mở task CVAT Local có ảnh camera, khung chiếu 3D → 2D tự bật ngay với nhãn `360·3D+2D` trên góc ảnh.
+  - Dùng hai nút **`◀` / `▶`** ngay trên tiêu đề từng khung ảnh (`Shift+Click` để nhích `3°`) để xoay nhanh góc camera tương ứng khớp vào xe, hoặc chỉnh chi tiết **`Yaw°`**, **`FOV°`**, **`Pitch°`** trong tab **`2D`**.
+  - Rê chuột lên ảnh 2D để đánh dấu đối tượng; bấm vào hộp 2D để chọn cuboid 3D hoặc **nháy đúp** để đưa camera 3D tới hộp đó.
+- **Nâng cấp bằng calib chính xác theo ống kính (tùy chọn)**:
+  - **Cách 1 (Offline trên trình duyệt)**: Mở tab **`2D`** → bấm **`↑ calib.json`** → chọn một hoặc nhiều file hiệu chuẩn camera (`cameras`, `cam_to_velo`, hoặc `cvat-image-meta`).
+  - **Cách 2 (Local Calib Server)**: Chạy lệnh dưới đây nếu dự án chia nhiều thư mục sequence (`sequence_01/calib.json`, `sequence_02/calib.json`, ...), sau đó bấm icon extension trên thanh công cụ trình duyệt → **Ping** để kiểm tra kết nối:
+    ```bash
+    python tools/calib_server.py --data /duong/dan/thu_muc_calib --port 5055
+    ```
 
-### Định dạng `calib.json` được hỗ trợ
-Hỗ trợ cả hai chuẩn cấu trúc JSON phổ biến (và tên camera dạng số `cam01` hoặc dạng tên `cam_front`, `cam_back_left`, ...):
-
-**Chuẩn 1 (`cameras` — ma trận Extrinsic `T` thế giới → camera & Intrinsic `K`):**
-```json
-{
-  "cameras": {
-    "cam01": {
-      "K": [[fx, 0, cx], [0, fy, cy], [0, 0, 1]],
-      "T": [[r00, r01, r02, tx], [r10, r11, r12, ty], [r20, r21, r22, tz], [0, 0, 0, 1]],
-      "D": [k1, k2, p1, p2, k3],
-      "size": [1920, 1020]
-    }
-  }
-}
-```
-
-**Chuẩn 2 (`calib` — ma trận `cam_to_velo` camera → LiDAR):**
-```json
-{
-  "meta_info": { "image_size": [1920, 1020] },
-  "calib": {
-    "cam01": {
-      "cam_intrinsic": [[fx, 0, cx], [0, fy, cy], [0, 0, 1]],
-      "cam_to_velo": [[...], [...], [...], [0, 0, 0, 1]],
-      "distortion": [k1, k2, p1, p2, k3]
-    }
-  }
-}
-```
-
-> **Lưu ý trên CVAT Online**: Tab **2D** sẽ tự động ẩn để nhường hoàn toàn lớp chiếu 2D gốc của hệ thống, tránh chồng lặp hoặc lệch khung ảnh.
+> **Lưu ý trên CVAT Online**: Tab **2D** tự động ẩn khi nền tảng đã tích hợp sẵn lớp chiếu 2D để tránh chồng hình.
 
 ---
 
-## 4. Hướng dẫn sử dụng chi tiết
-
-### Thanh công cụ Perspective Dock (phía trên khung 3D)
-- **`⊹ Fit [T]`**: Tự co giãn 6 mặt hộp sát cụm điểm LiDAR bên trong, tự bám & nghiêng theo dốc mặt đường (tự neo mặt gần xe ego nếu vật thể bị khuất đuôi).
-- **`⌖ Yaw [Y]`**: Căn góc xoay `Yaw` bám sát cạnh phẳng của vật thể bên trong hộp (ưu tiên điểm bên trong cuboid, không bị hút bởi vòng LiDAR mặt đất hay lề đường xung quanh khi bấm nhiều lần).
-- **`↓ Đất [B]`**: Hạ đáy và tự **nghiêng box theo độ dốc/nghiêng ngang mặt đường (`Roll/Pitch`)** để cả 4 góc đáy bám sát mặt đất giả V5 + `Z+`, triệt tiêu lún và hở góc ở đường dốc (`Shift + B` / `Shift + Click` = cả frame). Có thể tắt bật ở checkbox **`Nghiêng theo dốc`**.
-- **`⊞ Nền [Z]`**: Bật/tắt nhanh lớp mặt đất giả 3D và lưới ô vuông căn lề đường.
-- **`↻ 180° [R]`**: Lật ngược hướng đầu hộp `180°`. Dùng `Shift + R` / `Alt + R` để xoay nhanh `+90°` / `-90°`.
-- **`◫ Prior [W]`**: Áp kích thước chuẩn (`Car`, `Pickup`, `Van`, `SUV`, `Truck`, `Bus`, `Pedestrian`, `Motorcycle`, `Bicycle`, `Cone`, `Barrier`) dựa trên nhãn của hộp và tự bám đất (`Shift + W` áp cả frame).
-- **`⇄ Track [S]`**: Đồng bộ kích thước `L×W×H` của hộp hiện tại sang tất cả keyframe trong cùng Tracking ID (`Shift + S` để nhập ID hoặc nhập `ID L W H`).
-- **`◎ Bắt [E]`**: **Trợ lý Tracking thông minh** — giữ nguyên kích thước `L×W×H`, tự tìm cụm điểm vật thể tương ứng ở lân cận (tự loại bỏ điểm mặt đường, cột cao & các box lân cận đã gán), dịch chuyển + căn góc Yaw + nghiêng bám dốc vào đúng vật thể (`Shift + E` / `Shift + Click` bắt cả frame). Khi bật **`Tự bắt Track`** ở bảng phải, các Track chưa gán keyframe sẽ tự bám theo xe khi chuyển frame kế tiếp.
-- **`✓ QA [Q]`**: Rà soát toàn frame để phát hiện hộp rỗng (`EMPTY`), ngoài tầm (`OUT`), lơ lửng (`FLOAT`), lún đất (`SUNK`), kích thước bất thường (`SIZE?`) hoặc chồng lấn (`OVERLAP`), đồng thời nhảy camera tới đối tượng cần kiểm tra tiếp theo.
-- **`✕ >50m`**: Xóa hàng loạt cuboid vượt quá bán kính cảnh báo trên frame hiện tại (có hộp thoại xác nhận).
-
-### Bảng điều khiển bên phải (`Appearance` → `3D Pro`)
-1. **Cloud & Hình điểm & Kiểu Box**: Đổi màu point cloud, hình dạng điểm và kiểu vẽ cuboid không gây giật màn hình. Nếu dùng màu `Theo chiều cao (Z)`, thanh chú giải `0m → 3.5m+` sẽ hiển thị ngay bên dưới.
-2. **Mặt đất giả (`Nền đất giả`)**: Khi bật, bảng mở rộng cho phép chọn màu nhanh hoặc picker tùy ý, bật/tắt lưới ô vuông (`⊞ Ô / ☐ Ô`), chỉnh mật độ lưới (`0.25–4.0 ô/m`), độ mờ (`Mờ`), và bù cao độ (`Z+`). Mọi chỉnh sửa `Z+` đều đồng bộ sang `Fit [T]`, `Đất [B]`, `Prior [W]`, `Báo lún đất` và hít trục `Z`.
-3. **Báo lún đất**: Tự động đánh dấu trực quan những phần cuboid bị chìm dưới mặt đường `> 3 cm` ở cả Perspective, Side và Front.
-4. **Khóa trục X/Y/Z**: Bật các chấm kéo màu đỏ (`X`), xanh lá (`Y`), xanh dương (`Z`) nằm gọn bên ngoài cạnh khung ở `Top / Side / Front`:
-   - Kéo theo một trục duy nhất, không bị lệch trục còn lại do rung chuột.
-   - Giữ **`Shift`** trong khi kéo để giảm tốc độ di chuyển `5×` (căn chuẩn đến từng milimet).
-   - Khi kéo trục **`Z`**, hộp sẽ tự hít từ tính khi chạm mặt đất (`±3 cm`); giữ **`Alt`** để đi xuyên tự do, hoặc **nháy đúp** vào chấm `Z` để chạm đất ngay lập tức.
-   - Nhấn **`Esc`** khi đang kéo để hủy về vị trí ban đầu.
-5. **Hướng tạo hộp mới (`Hướng:`)**:
-   - Chọn preset **`0°`**, **`+90°`**, **`-90°`**, **`180°`**, nhập góc tùy ý (`-180°..+180°`), hoặc bấm **`⌖ Lấy góc`** từ một hộp chuẩn trên đường.
-   - Khi bạn chuyển sang chế độ vẽ mới hoặc tạo hộp mới, hướng đầu xe được xoay sẵn theo Guideline (rất hữu ích khi xe ego di chuyển ngang/vuông góc với hướng Guideline yêu cầu).
-
----
-
-## 5. Bảng phím tắt
+## 4. Tổng hợp phím tắt
 
 | Phím tắt | Chức năng |
 | :--- | :--- |
-| `T` | Auto Tight-Fit box sát điểm LiDAR & bám đất |
-| `Y` | Căn góc Yaw L-shape theo điểm trong box |
-| `B` / `Shift + B` | Bám & nghiêng đáy box sát dốc nền đất / cả frame |
-| `E` / `Shift + E` | Bắt Track vào cụm điểm vật thể gần nhất / cả frame |
-| `Z` | Bật / tắt mặt đất giả V5 |
-| `R` | Lật ngược hướng đầu xe `180°` |
-| `Shift + R` / `Alt + R` | Xoay nhanh `+90°` / `-90°` |
-| `W` / `Shift + W` | Áp kích thước Prior theo nhãn / cả frame |
-| `S` / `Shift + S` | Đồng bộ kích thước Track hiện tại / nhập ID |
-| `Q` | Nhảy tới hộp nghi lỗi tiếp theo (QA) |
-| `Alt + C` / `Alt + V` | Copy / Paste kích thước `L×W×H` |
-| `Shift` (lúc kéo X/Y/Z) | Chế độ kéo siêu mịn `5×` |
-| `Double-click Z` | Đặt đáy cuboid sát nền đất ngay |
-| `← ↑ → ↓`, `[ ]`, `, .` | Dịch chuyển & xoay tinh trên Front View (khi host chưa có) |
+| `T` | Fit hộp sát cụm điểm & bám đất |
+| `Y` | Căn thẳng góc hướng (Yaw) theo điểm trong hộp |
+| `B` / `Shift + B` | Bám & nghiêng đáy hộp theo dốc mặt đất / cả frame |
+| `E` / `Shift + E` | Bắt Track vào cụm điểm đối tượng lân cận / cả frame |
+| `Z` | Bật / tắt lớp mặt đất giả |
+| `R` / `Shift + R` / `Alt + R` | Xoay hướng hộp `180°` / `+90°` / `-90°` |
+| `W` / `Shift + W` | Áp kích thước chuẩn theo nhãn / cả frame |
+| `S` / `Shift + S` | Đồng bộ kích thước Track / nhập ID & kích thước |
+| `Alt + C` / `Alt + V` | Sao chép / Dán kích thước `Dài×Rộng×Cao` |
+| `Q` | Chuyển tới hộp nghi lỗi tiếp theo |
+| `Shift` (lúc kéo X/Y/Z) | Dịch chuyển tinh mịn `5×` |
+| `Double-click nút Z` | Chạm đáy hộp xuống mặt đất ngay |
 
 ---
 
-## 6. Kiểm thử & Cấu trúc mã nguồn
+## 5. Câu hỏi thường gặp
 
-```text
-cvat-3d-pro-extension/
-├── manifest.json              # Manifest V3
-├── background.js              # Local Calib Bridge proxy (:5055)
-├── content.js                 # Relay giữa MAIN world & chrome.storage
-├── popup.html / .css / .js    # Popup cài đặt & kiểm tra Calib Server
-├── icons/                     # Icon extension (16 / 48 / 128 px)
-├── page/
-│   ├── shared_math.js         # Toán 3D, L-shape Yaw, mặt đất V5, chiếu 3D→2D
-│   ├── cvat_bridge.js         # Bridge Redux store & live Three.js mesh CVAT
-│   ├── cuboid_fx.js           # Anti-flicker cuboid, brightness & 5 kiểu box
-│   ├── point_cloud_fx.js      # Single-pass GPU shader & lưới mặt đất V5
-│   ├── ortho_gizmo.js         # Khóa trục X/Y/Z ngoài cạnh trên Top/Side/Front
-│   ├── overlay3d_hud.js       # Range Rings, khoảng cách, cảnh báo lún đất
-│   ├── projection2d_overlay.js# Chiếu 3D→2D offline/local + Gallery modal
-│   ├── smart_tools.js         # Fit, Yaw, Prior, Track Sync, QA, Auto-Orient
-│   ├── keyboard_nudge.js      # Bộ phím tắt thao tác nhanh
-│   ├── ui_panel.js            # Thanh công cụ Perspective & bảng Sidebar
-│   ├── ui_styles.css          # Stylesheet cô lập namespace `.cvat3dpro-*`
-│   └── main.js                # Điều phối vòng đời Extension trên CVAT 3D
-├── tools/
-│   └── calib_server.py        # HTTP server nhẹ cấp calib.json cho CVAT Local
-└── tests/
-    └── verify_extension.mjs   # Bộ kiểm thử tự động (Node.js)
-```
-
-Chạy toàn bộ bộ kiểm thử tự động (yêu cầu Node.js `>= 18` và Python 3):
-
-```bash
-node tests/verify_extension.mjs
-python -m py_compile tools/calib_server.py
-```
-
----
-
-## 7. Xử lý sự cố thường gặp
-
-- **Không thấy bảng `3D Pro` sau khi cài**: Kiểm tra công tắc **Bật Extension trên CVAT 3D** trong popup, đảm bảo bạn đang mở Job dạng **3D (`Point Cloud`)**, rồi tải lại trang (`F5`). Nếu đang chạy CVAT Local bản tự build có UI tùy biến, hãy bật thêm tùy chọn **Chạy kèm trên CVAT Local tùy biến** trong popup.
-- **Mục chiếu `2D` không hiện trên CVAT Local**: Xác nhận đang truy cập qua `http://localhost` hoặc `http://127.0.0.1` / mạng LAN, đã nạp `calib.json` trong tab **2D** hoặc đang chạy `tools/calib_server.py` (trạng thái **`Sẵn sàng`** trong popup), và tên camera trong file calib khớp với tên ảnh camera của job (`cam01`, `cam_front`, ...).
-- **Cập nhật code xong nhưng chưa thấy thay đổi**: Nhớ bấm **Reload (↻)** tại `chrome://extensions` trước khi tải lại tab CVAT.
+- **Mở CVAT nhưng chưa thấy bảng `3D Pro`?**
+  Mở biểu tượng extension trên thanh công cụ trình duyệt để kiểm tra công tắc **Bật Extension trên CVAT 3D** đã bật và tải lại trang (`F5`) khi đang ở trong giao diện gán nhãn **3D Point Cloud**. Nếu dùng CVAT Local bản tùy biến sẵn UI riêng, bật thêm **Chạy kèm trên CVAT Local tùy biến** trong popup.
+- **Khung chiếu `Auto 360°` bị lệch góc so với ảnh camera thực tế?**
+  Dùng nút **`◀` / `▶`** ở góc trên khung ảnh camera 2D (`Shift+Click` để chỉnh bước nhỏ `3°`) hoặc chỉnh **`FOV°` / `Pitch°`** ở tab **`2D`**. Để đạt độ chính xác tuyệt đối theo độ méo ống kính, hãy nạp file `calib.json` qua nút **`↑ calib.json`**.
+- **Đã cập nhật bản mới nhưng giao diện vẫn như cũ?**
+  Vào `chrome://extensions`, nhấn nút **Reload (↻)** trên **CVAT 3D Pro** rồi tải lại tab CVAT (`F5`).

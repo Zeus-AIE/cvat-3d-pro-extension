@@ -439,6 +439,32 @@
             title: 'Chỉnh góc ngẩng / chúi camera (-25°..+25°)',
           }),
         );
+        const camOffsetCount = s.auto360CamOffsets && typeof s.auto360CamOffsets === 'object'
+          ? Object.keys(s.auto360CamOffsets).length
+          : 0;
+        const hasAutoAdjustments = Math.abs(Number(s.auto360YawOffsetDeg) || 0) >= 0.05
+          || Math.abs((Number(s.auto360FovDeg) || 90) - 90) >= 0.05
+          || Math.abs(Number(s.auto360PitchDeg) || 0) >= 0.05
+          || camOffsetCount > 0;
+        if (hasAutoAdjustments) {
+          const rstRow = document.createElement('div');
+          rstRow.className = 'cvat3dpro-row';
+          const rstBtn = document.createElement('button');
+          rstBtn.type = 'button';
+          rstBtn.className = 'cvat3dpro-tag-btn';
+          rstBtn.textContent = '↺ Đặt lại góc 360°';
+          rstBtn.title = 'Đưa toàn bộ góc bù Yaw, FOV, Pitch và từng camera về mặc định';
+          rstBtn.addEventListener('click', () => {
+            B.updateSettings({
+              auto360YawOffsetDeg: 0,
+              auto360FovDeg: 90,
+              auto360PitchDeg: 0,
+              auto360CamOffsets: {},
+            });
+          });
+          rstRow.appendChild(rstBtn);
+          autoPanel.appendChild(rstRow);
+        }
         root.appendChild(autoPanel);
       }
 
