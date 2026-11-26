@@ -78,7 +78,10 @@
     let lastSnap = null;
     for (const st of targets) {
       const basePts = liveMap.get(st.clientID) || st.points;
-      const snap = M.computeGroundSnappedPointsOnSurface(basePts, surface, rawGroundZ, zOffset, { avoidSink: true });
+      const snap = M.computeGroundSnappedPointsOnSurface(basePts, surface, rawGroundZ, zOffset, {
+        avoidSink: true,
+        tiltToSlope: settings.tiltBoxToGround !== false,
+      });
       lastSnap = snap;
       updates.push({ stateObj: st, nextPoints: snap.points });
     }
@@ -92,13 +95,23 @@
         if (ok) saved++;
       }
     }
-    if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    if (window.__CVAT3DPRO_PROJ2D__) {
+      if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
+      else window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    }
     if (smart && typeof smart.notifyToast === 'function' && saved > 0) {
       if (updates.length === 1 && lastSnap) {
         const sign = lastSnap.deltaZ >= 0 ? '+' : '';
-        smart.notifyToast(`↓ Đã đặt sát nền đất (Z=${lastSnap.groundZ.toFixed(2)}m, dịch ${sign}${lastSnap.deltaZ.toFixed(2)}m)`, 'ok');
+        if (lastSnap.tilted) {
+          smart.notifyToast(
+            `↓ Bám đất & nghiêng P:${lastSnap.localPitchDeg}° R:${lastSnap.localRollDeg}° (Z=${lastSnap.groundZ.toFixed(2)}m, ${sign}${lastSnap.deltaZ.toFixed(2)}m)`,
+            'ok',
+          );
+        } else {
+          smart.notifyToast(`↓ Đã đặt sát nền đất (Z=${lastSnap.groundZ.toFixed(2)}m, dịch ${sign}${lastSnap.deltaZ.toFixed(2)}m)`, 'ok');
+        }
       } else {
-        smart.notifyToast(`↓ Đã đặt ${saved}/${targets.length} box sát nền đất giả`, 'ok');
+        smart.notifyToast(`↓ Đã đặt ${saved}/${targets.length} box sát mặt đất (${settings.tiltBoxToGround !== false ? 'có nghiêng dốc' : 'giữ ngang'})`, 'ok');
       }
     }
     return saved;
@@ -180,6 +193,16 @@
       event.preventDefault();
       event.stopPropagation();
       await smart.syncTrackDimensions({ promptForId: Boolean(event.shiftKey) });
+      return;
+    }
+
+    if (event.code === 'KeyE' && !event.altKey && smart && typeof smart.trackSnapSelectedBox === 'function') {
+      const rt = B.get3DRuntime(activeStore);
+      if (rt && (event.shiftKey || rt.activatedStateID !== null)) {
+        event.preventDefault();
+        event.stopPropagation();
+        await smart.trackSnapSelectedBox(Boolean(event.shiftKey));
+      }
       return;
     }
 

@@ -136,7 +136,7 @@
     const zOff = Number(settings.rangeRingGroundZOffset) || 0;
     const surface = positions ? M.getCachedGroundSurface(positions) : null;
     const rawGz = positions ? M.estimateGroundZ(positions) : -1.73;
-    const snap = M.computeGroundSnappedPointsOnSurface(points, surface, rawGz, zOff, { avoidSink: true });
+    const snap = M.computeGroundSnappedPointsOnSurface(points, surface, rawGz, zOff, { avoidSink: true, tiltToSlope: false });
     return Number.isFinite(snap.points[2]) ? snap.points[2] : null;
   }
 

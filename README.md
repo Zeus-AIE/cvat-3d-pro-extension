@@ -141,13 +141,14 @@ Hỗ trợ cả hai chuẩn cấu trúc JSON phổ biến (và tên camera dạn
 ## 4. Hướng dẫn sử dụng chi tiết
 
 ### Thanh công cụ Perspective Dock (phía trên khung 3D)
-- **`⊹ Fit [T]`**: Tự co giãn 6 mặt hộp sát cụm điểm LiDAR bên trong và tự đặt đáy chạm mặt đất (tự neo mặt gần xe ego nếu vật thể bị khuất đuôi).
+- **`⊹ Fit [T]`**: Tự co giãn 6 mặt hộp sát cụm điểm LiDAR bên trong, tự bám & nghiêng theo dốc mặt đường (tự neo mặt gần xe ego nếu vật thể bị khuất đuôi).
 - **`⌖ Yaw [Y]`**: Căn góc xoay `Yaw` bám sát cạnh phẳng của vật thể bên trong hộp (ưu tiên điểm bên trong cuboid, không bị hút bởi vòng LiDAR mặt đất hay lề đường xung quanh khi bấm nhiều lần).
-- **`↓ Đất [B]`**: Hạ đáy cuboid đang chọn chạm sát mặt đất giả V5 + `Z+`. Giữ `Shift + B` (hoặc `Shift + Click`) để cân lại cả frame.
+- **`↓ Đất [B]`**: Hạ đáy và tự **nghiêng box theo độ dốc/nghiêng ngang mặt đường (`Roll/Pitch`)** để cả 4 góc đáy bám sát mặt đất giả V5 + `Z+`, triệt tiêu lún và hở góc ở đường dốc (`Shift + B` / `Shift + Click` = cả frame). Có thể tắt bật ở checkbox **`Nghiêng theo dốc`**.
 - **`⊞ Nền [Z]`**: Bật/tắt nhanh lớp mặt đất giả 3D và lưới ô vuông căn lề đường.
 - **`↻ 180° [R]`**: Lật ngược hướng đầu hộp `180°`. Dùng `Shift + R` / `Alt + R` để xoay nhanh `+90°` / `-90°`.
 - **`◫ Prior [W]`**: Áp kích thước chuẩn (`Car`, `Pickup`, `Van`, `SUV`, `Truck`, `Bus`, `Pedestrian`, `Motorcycle`, `Bicycle`, `Cone`, `Barrier`) dựa trên nhãn của hộp và tự bám đất (`Shift + W` áp cả frame).
 - **`⇄ Track [S]`**: Đồng bộ kích thước `L×W×H` của hộp hiện tại sang tất cả keyframe trong cùng Tracking ID (`Shift + S` để nhập ID hoặc nhập `ID L W H`).
+- **`◎ Bắt [E]`**: **Trợ lý Tracking thông minh** — giữ nguyên kích thước `L×W×H`, tự tìm cụm điểm vật thể tương ứng ở lân cận (tự loại bỏ điểm mặt đường, cột cao & các box lân cận đã gán), dịch chuyển + căn góc Yaw + nghiêng bám dốc vào đúng vật thể (`Shift + E` / `Shift + Click` bắt cả frame). Khi bật **`Tự bắt Track`** ở bảng phải, các Track chưa gán keyframe sẽ tự bám theo xe khi chuyển frame kế tiếp.
 - **`✓ QA [Q]`**: Rà soát toàn frame để phát hiện hộp rỗng (`EMPTY`), ngoài tầm (`OUT`), lơ lửng (`FLOAT`), lún đất (`SUNK`), kích thước bất thường (`SIZE?`) hoặc chồng lấn (`OVERLAP`), đồng thời nhảy camera tới đối tượng cần kiểm tra tiếp theo.
 - **`✕ >50m`**: Xóa hàng loạt cuboid vượt quá bán kính cảnh báo trên frame hiện tại (có hộp thoại xác nhận).
 
@@ -172,7 +173,8 @@ Hỗ trợ cả hai chuẩn cấu trúc JSON phổ biến (và tên camera dạn
 | :--- | :--- |
 | `T` | Auto Tight-Fit box sát điểm LiDAR & bám đất |
 | `Y` | Căn góc Yaw L-shape theo điểm trong box |
-| `B` / `Shift + B` | Hạ đáy box sát nền đất / cả frame |
+| `B` / `Shift + B` | Bám & nghiêng đáy box sát dốc nền đất / cả frame |
+| `E` / `Shift + E` | Bắt Track vào cụm điểm vật thể gần nhất / cả frame |
 | `Z` | Bật / tắt mặt đất giả V5 |
 | `R` | Lật ngược hướng đầu xe `180°` |
 | `Shift + R` / `Alt + R` | Xoay nhanh `+90°` / `-90°` |

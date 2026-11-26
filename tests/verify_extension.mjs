@@ -2297,6 +2297,137 @@ runTest('realtime_auto360_and_cvat_image_meta_projection', () => {
   assert.ok(uiSrc.includes('auto360Fallback') && uiSrc.includes('auto360-fov-slider') && uiSrc.includes('auto360-pitch-slider'));
 });
 
+runTest('ground_snap_3d_slope_tilt_eliminates_sinking', () => {
+  // Steep compound sloped + cambered road (~6.1% grade): z(x,y) = -1.70 + 0.05*x - 0.035*y
+  const pts = [];
+  for (let x = -24; x <= 24; x += 1.0) {
+    for (let y = -24; y <= 24; y += 1.0) {
+      pts.push(x, y, -1.70 + 0.05 * x - 0.035 * y);
+    }
+  }
+  const slopeSurf = M.buildGroundSurfaceModel(new Float32Array(pts));
+  assert.strictEqual(slopeSurf.ok, true);
+
+  for (const deg of [0, 37, 90, -135]) {
+    const yawRad = (deg * Math.PI) / 180;
+    const flatTruck = [6, -4, -0.5, 0, 0, yawRad, 6.0, 2.3, 2.2];
+    const snap = M.computeGroundSnappedPointsOnSurface(flatTruck, slopeSurf, -1.70, 0, { avoidSink: true, tiltToSlope: true });
+    assert.strictEqual(snap.tilted, true, `Truck at heading ${deg} deg must tilt on 5%/3.5% compound slope`);
+    assert.ok(Math.abs(snap.points[3]) > 0.01 || Math.abs(snap.points[4]) > 0.01);
+
+    // Verify BEV heading is preserved accurately
+    const R = M.eulerXYZMatrix(snap.points[3], snap.points[4], snap.points[5]);
+    const hOut = Math.atan2(R[1][0], R[0][0]);
+    const hDiff = Math.abs(Math.atan2(Math.sin(hOut - yawRad), Math.cos(hOut - yawRad)));
+    assert.ok(hDiff < (0.2 * Math.PI) / 180, `BEV heading must stay intact at ${deg} deg, err=${(hDiff * 180 / Math.PI).toFixed(3)}`);
+
+    // Verify zero sunken corners AND every bottom corner within 3cm of terrain
+    const pen = M.computeCuboidGroundPenetration(snap.points, slopeSurf, -1.70, 0, 0.03);
+    assert.strictEqual(pen.isSunken, false, `Tilted truck at ${deg} deg must not sink`);
+    for (const sx of [-3.0, 3.0]) {
+      for (const sy of [-1.15, 1.15]) {
+        const wx = snap.points[0] + R[0][0] * sx + R[0][1] * sy + R[0][2] * (-1.1);
+        const wy = snap.points[1] + R[1][0] * sx + R[1][1] * sy + R[1][2] * (-1.1);
+        const wz = snap.points[2] + R[2][0] * sx + R[2][1] * sy + R[2][2] * (-1.1);
+        const gz = M.sampleGroundSurfaceZ(slopeSurf, wx, wy, -1.70);
+        assert.ok(Math.abs(wz - gz) < 0.03, `Corner gap=${(wz - gz).toFixed(4)}m exceeded 3cm at deg=${deg}`);
+      }
+    }
+  }
+
+  // tiltToSlope: false keeps level box (rx=0, ry=0)
+  const noTiltSnap = M.computeGroundSnappedPointsOnSurface([6, -4, -0.5, 0, 0, 0.4, 6.0, 2.3, 2.2], slopeSurf, -1.70, 0, { tiltToSlope: false });
+  assert.strictEqual(noTiltSnap.tilted, false);
+  assert.strictEqual(noTiltSnap.points[3], 0);
+  assert.strictEqual(noTiltSnap.points[4], 0);
+
+  // Flat-road deadzone keeps rx=ry=0
+  const flatPts = [];
+  for (let x = -12; x <= 12; x += 1.0) {
+    for (let y = -12; y <= 12; y += 1.0) flatPts.push(x, y, -1.70);
+  }
+  const flatSurf = M.buildGroundSurfaceModel(new Float32Array(flatPts));
+  const flatTilt = M.computeGroundSlopeTiltForCuboid([0, 0, -0.9, 0, 0, 0.5, 4.5, 1.9, 1.55], flatSurf, -1.70, 0);
+  assert.strictEqual(flatTilt.tilted, false);
+  assert.strictEqual(flatTilt.rx, 0);
+  assert.strictEqual(flatTilt.ry, 0);
+});
+
+runTest('assisted_tracking_auto_snap_to_nearby_object', () => {
+  // Sloped road terrain z(x,y) = -1.70 + 0.04*x - 0.02*y
+  const pts = [];
+  const gzAt = (x, y) => -1.70 + 0.04 * x - 0.02 * y;
+  for (let x = -16; x <= 28; x += 0.9) {
+    for (let y = -16; y <= 16; y += 0.9) {
+      pts.push(x, y, gzAt(x, y));
+    }
+  }
+
+  // Target tracked car has moved from (10.0, 0.0, yaw=0.2) to (11.8, 0.4, yaw=0.2 + 7deg)
+  const targetX = 11.8;
+  const targetY = 0.4;
+  const targetYaw = 0.2 + (7 * Math.PI) / 180;
+  const cT = Math.cos(targetYaw);
+  const sT = Math.sin(targetYaw);
+  for (let lx = -2.2; lx <= 2.21; lx += 0.28) {
+    for (let ly = -0.92; ly <= 0.93; ly += 0.30) {
+      for (const relZ of [0.28, 0.72, 1.18, 1.48]) {
+        if (Math.abs(lx) < 1.9 && Math.abs(ly) < 0.7 && relZ < 1.4) continue; // outer shell like LiDAR
+        const wx = targetX + cT * lx - sT * ly;
+        const wy = targetY + sT * lx + cT * ly;
+        pts.push(wx, wy, gzAt(wx, wy) + relZ);
+      }
+    }
+  }
+
+  // Neighboring annotated car behind at (6.0, -0.2) (must be ignored via otherCuboids mask!)
+  const otherCar = [6.0, -0.2, gzAt(6.0, -0.2) + 0.78, 0, 0, 0.2, 4.5, 1.9, 1.55];
+  for (let lx = -2.1; lx <= 2.1; lx += 0.3) {
+    for (let ly = -0.85; ly <= 0.85; ly += 0.35) {
+      const wx = 6.0 + lx;
+      const wy = -0.2 + ly;
+      pts.push(wx, wy, gzAt(wx, wy) + 0.75);
+    }
+  }
+
+  // Tall 3.5m street pole distractor nearby at (14.2, 2.3)
+  for (let z = 0.3; z <= 3.6; z += 0.25) {
+    pts.push(14.2, 2.3, gzAt(14.2, 2.3) + z);
+    pts.push(14.3, 2.35, gzAt(14.3, 2.35) + z);
+  }
+
+  const posArr = new Float32Array(pts);
+  const prevBox = [10.0, 0.0, -1.0, 0, 0, 0.2, 4.5, 1.9, 1.55];
+  const res = M.computeTrackedBoxAlignment(posArr, prevBox, {
+    otherCuboids: [otherCar],
+    fallbackGroundZ: -1.70,
+    autoGround: true,
+    tiltToSlope: true,
+  });
+  assert.strictEqual(res.ok, true);
+  assert.ok(Math.hypot(res.points[0] - targetX, res.points[1] - targetY) < 0.25, `Tracked center err too large: (${res.points[0].toFixed(2)}, ${res.points[1].toFixed(2)})`);
+  const yawErrDeg = Math.abs(Math.atan2(Math.sin(res.points[5] - targetYaw), Math.cos(res.points[5] - targetYaw))) * (180 / Math.PI);
+  assert.ok(yawErrDeg < 3.5, `Tracked yaw err ${yawErrDeg.toFixed(2)} deg exceeds 3.5 deg`);
+  assert.deepStrictEqual(res.points.slice(6, 9), [4.5, 1.9, 1.55]);
+  assert.strictEqual(res.tilted, true);
+
+  // Empty occluded region must safely return ok: false without teleporting
+  const emptyRes = M.computeTrackedBoxAlignment(posArr, [-14, -14, -1.0, 0, 0, 0, 4.5, 1.9, 1.55], {
+    fallbackGroundZ: -1.70,
+  });
+  assert.strictEqual(emptyRes.ok, false);
+
+  // Wiring check for KeyE, UI button & checkboxes
+  const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const smartSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'smart_tools.js'), 'utf8');
+  assert.ok(nudgeSrc.includes("event.code === 'KeyE'") && nudgeSrc.includes('trackSnapSelectedBox'));
+  assert.ok(panelSrc.includes('Nghiêng theo dốc') && panelSrc.includes('tiltBoxToGround'));
+  assert.ok(panelSrc.includes('Tự bắt Track') && panelSrc.includes('autoTrackOnFrameChange'));
+  assert.ok(panelSrc.includes("'◎ Bắt'") && panelSrc.includes("'E'"));
+  assert.ok(smartSrc.includes('computeTrackedBoxAlignment') && smartSrc.includes('scheduleAutoTrackForFrame'));
+});
+
 await Promise.all(pendingTests);
 const passed = results.filter((r) => r.passed).length;
 const failed = results.filter((r) => !r.passed);

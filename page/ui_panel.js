@@ -578,8 +578,10 @@
       }
       grid.appendChild(makeChk('Box points', 'highlightBoxPoints', 'Tô sáng & phóng to điểm LiDAR bên trong cuboid'));
       grid.appendChild(makeChk('Nền đất giả', 'showGroundPlane', 'Dựng lớp mặt đất mờ 3D từ các điểm LiDAR thấp nhất để căn đáy box chuẩn xác (Phím Z)'));
+      grid.appendChild(makeChk('Nghiêng theo dốc', 'tiltBoxToGround', 'Tự nghiêng góc Roll/Pitch hộp theo độ dốc mặt đường khi bám đất (B), Fit (T), Prior (W) hoặc Bắt Track (E)'));
       grid.appendChild(makeChk('Báo lún đất', 'highlightSunkenBoxes', 'Tô đỏ/cam & viền nét đứt phần cuboid bị lún xuống dưới mặt đất đường (> 3 cm)'));
       grid.appendChild(makeChk('Khóa trục X/Y/Z', 'showAxisGizmo', 'Hiện mũi tên kéo khóa riêng trục X / Y / Z trên khung Top / Side / Front (giữ Shift để chỉnh siêu mịn, double-click Z để hạ sát đất)'));
+      grid.appendChild(makeChk('Tự bắt Track', 'autoTrackOnFrameChange', 'Tự động dịch chuyển Track chưa gán keyframe vào cụm điểm vật thể gần nhất khi chuyển sang frame kế tiếp'));
       grid.appendChild(makeChk('Box L×W×H', 'showDimensionsOnBox', 'Hiện kích thước Dài×Rộng×Cao trên cuboid 3D'));
       grid.appendChild(makeChk('Compact UI', 'compactSidebar', 'Thu gọn khoảng cách các thẻ sidebar CVAT'));
 
@@ -1003,6 +1005,12 @@
         'S',
         'Đồng bộ L×W×H cho toàn bộ keyframe cùng Tracking ID (Phím S · Shift+Click / Shift+S: nhập ID hoặc ID L W H)',
         (e) => smart && smart.syncTrackDimensions({ promptForId: Boolean(e.shiftKey) }),
+      ),
+      mkBtn(
+        '◎ Bắt',
+        'E',
+        'Tự động dịch chuyển box vào vật thể gần nhất khớp kích thước & bám đất (Phím E · Shift+E / Shift+Click = cả frame)',
+        (e) => smart && smart.trackSnapSelectedBox(Boolean(e.shiftKey)),
       ),
       mkBtn('✓ QA', 'Q', 'Nhảy tới box nghi lỗi: Trống / Bay / Chìm / Chồng / Ngoài tầm (Phím Q)', () => smart && smart.jumpNextQAIssue()),
       mkBtn(

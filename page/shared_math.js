@@ -34,6 +34,8 @@
     cuboidBrightness: 1.0,
     cuboidStyle: 'box', // 'box' | 'wire' | 'corners' | 'footprint' | 'neon'
     autoGroundOnFit: true,
+    tiltBoxToGround: true,
+    autoTrackOnFrameChange: false,
     keyboardMoveRotateFront: true,
     moveStepM: 0.01,
     rotateStepDeg: 1.0,
@@ -150,6 +152,8 @@
       cuboidBrightness: Number.isFinite(cuboidBri) ? Math.max(0.4, Math.min(2.2, Math.round(cuboidBri * 20) / 20)) : d.cuboidBrightness,
       cuboidStyle,
       autoGroundOnFit: typeof raw.autoGroundOnFit === 'boolean' ? raw.autoGroundOnFit : d.autoGroundOnFit,
+      tiltBoxToGround: typeof raw.tiltBoxToGround === 'boolean' ? raw.tiltBoxToGround : d.tiltBoxToGround,
+      autoTrackOnFrameChange: typeof raw.autoTrackOnFrameChange === 'boolean' ? raw.autoTrackOnFrameChange : d.autoTrackOnFrameChange,
       keyboardMoveRotateFront: typeof raw.keyboardMoveRotateFront === 'boolean' ? raw.keyboardMoveRotateFront : d.keyboardMoveRotateFront,
       moveStepM: Number.isFinite(moveStep) && moveStep > 0 ? Math.max(0.001, Math.min(5, moveStep)) : d.moveStepM,
       rotateStepDeg: Number.isFinite(rotStep) && rotStep > 0 ? Math.max(0.1, Math.min(90, rotStep)) : d.rotateStepDeg,
@@ -2265,6 +2269,104 @@
     return next;
   }
 
+  function computeGroundSlopeTiltForCuboid(cuboidPoints, surface, fallbackGroundZ = -1.73, zOffset = 0, maxTiltDeg = 12) {
+    const curRx = Number(cuboidPoints && cuboidPoints[3]) || 0;
+    const curRy = Number(cuboidPoints && cuboidPoints[4]) || 0;
+    const curRz = Number(cuboidPoints && cuboidPoints[5]) || 0;
+    if (!surface || !surface.ok || !cuboidPoints || cuboidPoints.length < 9) {
+      return { tilted: false, rx: curRx, ry: curRy, rz: curRz, slopeX: 0, slopeY: 0, localRollDeg: 0, localPitchDeg: 0 };
+    }
+    const [cx, cy, , rx, ry, rz, l, w] = cuboidPoints;
+    const R0 = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const heading = Math.hypot(R0[0][0], R0[1][0]) > 1e-6 ? Math.atan2(R0[1][0], R0[0][0]) : (Number(rz) || 0);
+    const cH = Math.cos(heading);
+    const sH = Math.sin(heading);
+    const sampleHL = Math.max(0.5, Math.abs(Number(l) || 0) * 0.5);
+    const sampleHW = Math.max(0.5, Math.abs(Number(w) || 0) * 0.5);
+    const zOff = Number(zOffset) || 0;
+
+    const dxs = [];
+    const dys = [];
+    const zs = [];
+    let meanZ = 0;
+    for (const su of [-sampleHL, 0, sampleHL]) {
+      for (const sv of [-sampleHW, 0, sampleHW]) {
+        const dx = cH * su - sH * sv;
+        const dy = sH * su + cH * sv;
+        const gz = sampleGroundSurfaceZ(surface, cx + dx, cy + dy, fallbackGroundZ) + zOff;
+        dxs.push(dx);
+        dys.push(dy);
+        zs.push(gz);
+        meanZ += gz;
+      }
+    }
+    meanZ /= zs.length;
+
+    let sxx = 0; let sxy = 0; let syy = 0; let sxz = 0; let syz = 0;
+    for (let i = 0; i < zs.length; i++) {
+      const dx = dxs[i];
+      const dy = dys[i];
+      const dz = zs[i] - meanZ;
+      sxx += dx * dx;
+      sxy += dx * dy;
+      syy += dy * dy;
+      sxz += dx * dz;
+      syz += dy * dz;
+    }
+
+    const det = sxx * syy - sxy * sxy;
+    let gx = 0;
+    let gy = 0;
+    if (det > 1e-8) {
+      gx = (sxz * syy - syz * sxy) / det;
+      gy = (sxx * syz - sxy * sxz) / det;
+    }
+    if (!Number.isFinite(gx) || !Number.isFinite(gy)) {
+      gx = 0;
+      gy = 0;
+    }
+
+    const maxSlope = Math.tan((Math.max(1, Math.min(25, Number(maxTiltDeg) || 12)) * Math.PI) / 180);
+    const slopeMag = Math.hypot(gx, gy);
+    if (slopeMag > maxSlope && slopeMag > 1e-9) {
+      const scale = maxSlope / slopeMag;
+      gx *= scale;
+      gy *= scale;
+    }
+
+    const deadSlope = Math.tan((0.35 * Math.PI) / 180);
+    if (Math.hypot(gx, gy) < deadSlope) {
+      return { tilted: false, rx: 0, ry: 0, rz: heading, slopeX: 0, slopeY: 0, localRollDeg: 0, localPitchDeg: 0 };
+    }
+
+    const nLen = Math.hypot(gx, gy, 1);
+    const nHat = [-gx / nLen, -gy / nLen, 1 / nLen];
+    const fRaw = [cH, sH, gx * cH + gy * sH];
+    const fLen = Math.hypot(fRaw[0], fRaw[1], fRaw[2]) || 1;
+    const fHat = [fRaw[0] / fLen, fRaw[1] / fLen, fRaw[2] / fLen];
+    const lHat = [
+      nHat[1] * fHat[2] - nHat[2] * fHat[1],
+      nHat[2] * fHat[0] - nHat[0] * fHat[2],
+      nHat[0] * fHat[1] - nHat[1] * fHat[0],
+    ];
+
+    const ryNew = Math.asin(Math.max(-1, Math.min(1, nHat[0])));
+    const rxNew = Math.atan2(-nHat[1], nHat[2]);
+    const rzNew = Math.atan2(-lHat[0], fHat[0]);
+    const localPitchDeg = Math.round((-(Math.atan(gx * cH + gy * sH) * 180) / Math.PI) * 10) / 10;
+    const localRollDeg = Math.round(((Math.atan(-gx * sH + gy * cH) * 180) / Math.PI) * 10) / 10;
+    return {
+      tilted: true,
+      rx: rxNew,
+      ry: ryNew,
+      rz: rzNew,
+      slopeX: gx,
+      slopeY: gy,
+      localRollDeg,
+      localPitchDeg,
+    };
+  }
+
   function computeCuboidSurfaceGroundZ(cuboidPoints, surface, fallbackGroundZ = -1.73, zOffset = 0, opts = {}) {
     const zOff = Number(zOffset) || 0;
     if (!cuboidPoints || cuboidPoints.length < 9) {
@@ -2298,12 +2400,73 @@
   }
 
   function computeGroundSnappedPointsOnSurface(cuboidPoints, surface, fallbackGroundZ = -1.73, zOffset = 0, opts = {}) {
-    const gInfo = computeCuboidSurfaceGroundZ(cuboidPoints, surface, fallbackGroundZ, zOffset, opts);
+    const zOff = Number(zOffset) || 0;
+    const hasSurf = Boolean(surface && surface.ok);
+    if (opts.tiltToSlope !== false && hasSurf && cuboidPoints && cuboidPoints.length >= 9) {
+      const tilt = computeGroundSlopeTiltForCuboid(cuboidPoints, surface, fallbackGroundZ, zOff, opts.maxTiltDeg || 12);
+      const oriented = [...cuboidPoints];
+      oriented[3] = tilt.rx;
+      oriented[4] = tilt.ry;
+      oriented[5] = tilt.rz;
+
+      const cx = Number(oriented[0]) || 0;
+      const cy = Number(oriented[1]) || 0;
+      const hl = Math.abs(Number(oriented[6]) || 0) * 0.5;
+      const hw = Math.abs(Number(oriented[7]) || 0) * 0.5;
+      const hh = Math.abs(Number(oriented[8]) || 0) * 0.5;
+      const R = eulerXYZMatrix(tilt.rx, tilt.ry, tilt.rz);
+      const centerGz = sampleGroundSurfaceZ(surface, cx, cy, fallbackGroundZ) + zOff;
+      const centerDz = R[2][2] * (-hh);
+      const centerNeedCz = centerGz - centerDz;
+
+      let minCornerGz = Infinity;
+      let maxCornerGz = -Infinity;
+      let maxCornerNeedCz = -Infinity;
+      const signs = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+      for (let i = 0; i < 4; i++) {
+        const lx = signs[i][0] * hl;
+        const ly = signs[i][1] * hw;
+        const wx = cx + R[0][0] * lx + R[0][1] * ly + R[0][2] * (-hh);
+        const wy = cy + R[1][0] * lx + R[1][1] * ly + R[1][2] * (-hh);
+        const dz = R[2][0] * lx + R[2][1] * ly + R[2][2] * (-hh);
+        const gz = sampleGroundSurfaceZ(surface, wx, wy, fallbackGroundZ) + zOff;
+        const needCz = gz - dz;
+        if (gz < minCornerGz) minCornerGz = gz;
+        if (gz > maxCornerGz) maxCornerGz = gz;
+        if (needCz > maxCornerNeedCz) maxCornerNeedCz = needCz;
+      }
+
+      const finalCz = opts.avoidSink === false
+        ? centerNeedCz
+        : Math.min(centerNeedCz + 0.08, Math.max(centerNeedCz, maxCornerNeedCz - 0.005));
+      oriented[2] = finalCz;
+      return {
+        points: oriented,
+        groundZ: centerGz,
+        targetGroundZ: centerGz,
+        centerGz,
+        minCornerGz,
+        maxCornerGz,
+        deltaZ: finalCz - (Number(cuboidPoints[2]) || 0),
+        tilted: tilt.tilted,
+        localRollDeg: tilt.localRollDeg,
+        localPitchDeg: tilt.localPitchDeg,
+        slopeX: tilt.slopeX,
+        slopeY: tilt.slopeY,
+      };
+    }
+
+    const gInfo = computeCuboidSurfaceGroundZ(cuboidPoints, surface, fallbackGroundZ, zOff, opts);
     const snapped = computeGroundSnappedPoints(cuboidPoints, gInfo.targetGroundZ);
     return {
       points: snapped,
       groundZ: gInfo.targetGroundZ,
       deltaZ: snapped[2] - (Number(cuboidPoints && cuboidPoints[2]) || 0),
+      tilted: false,
+      localRollDeg: 0,
+      localPitchDeg: 0,
+      slopeX: 0,
+      slopeY: 0,
       ...gInfo,
     };
   }
@@ -2799,16 +2962,25 @@
     next[7] = Math.max(0.25, newW);
 
     if (options.autoGround !== false) {
-      const gInfo = computeCuboidSurfaceGroundZ(next, surf, fallbackGz, zOff, { avoidSink: true });
+      const firstSnap = computeGroundSnappedPointsOnSurface(next, surf, fallbackGz, zOff, {
+        avoidSink: true,
+        tiltToSlope: options.tiltToSlope !== false,
+      });
+      next[3] = firstSnap.points[3];
+      next[4] = firstSnap.points[4];
+      next[5] = firstSnap.points[5];
       const topWorldZ = zExt.maxWorldZ + 0.04;
-      let groundedH = Math.max(0.35, topWorldZ - gInfo.targetGroundZ);
+      let groundedH = Math.max(0.35, topWorldZ - firstSnap.groundZ);
       if (bounds) {
         const capH = usedTightPad ? Math.max(bounds.maxH, groundedH) : bounds.maxH;
         groundedH = Math.max(bounds.minH, Math.min(capH, groundedH));
       }
       next[8] = groundedH;
-      const snapped = computeGroundSnappedPoints(next, gInfo.targetGroundZ);
-      return { ok: true, inlierCount: pts.length, points: snapped };
+      const finalSnap = computeGroundSnappedPointsOnSurface(next, surf, fallbackGz, zOff, {
+        avoidSink: true,
+        tiltToSlope: options.tiltToSlope !== false,
+      });
+      return { ok: true, inlierCount: pts.length, points: finalSnap.points };
     }
 
     if (bounds) {
@@ -2818,6 +2990,338 @@
     next[2] = cz + R[2][0] * midX + R[2][1] * midY + R[2][2] * midZ;
     next[8] = Math.max(0.35, spanZ);
     return { ok: true, inlierCount: pts.length, points: next };
+  }
+
+  function computeTrackedBoxAlignment(positions, cuboidPoints, options = {}) {
+    if (!positions || positions.length < 3 || !cuboidPoints || cuboidPoints.length < 9) {
+      return { ok: false, reason: 'invalid_input', matchedPoints: 0, points: cuboidPoints };
+    }
+    const [cx, cy, cz, rx, ry, rz, rawL, rawW, rawH] = cuboidPoints;
+    const L = Math.max(0.2, Math.abs(Number(rawL) || 0));
+    const W = Math.max(0.2, Math.abs(Number(rawW) || 0));
+    const H = Math.max(0.2, Math.abs(Number(rawH) || 0));
+    const hl = L * 0.5;
+    const hw = W * 0.5;
+
+    const R0 = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const baseYaw = Math.hypot(R0[0][0], R0[1][0]) > 1e-6 ? Math.atan2(R0[1][0], R0[0][0]) : (Number(rz) || 0);
+
+    const zOff = Number(options.groundZOffset) || 0;
+    const fallbackGz = Number.isFinite(options.fallbackGroundZ) ? options.fallbackGroundZ : estimateGroundZ(positions);
+    const surf = getCachedGroundSurface(positions);
+    const hasSurf = Boolean(surf && surf.ok);
+    const centerGz = hasSurf ? sampleGroundSurfaceZ(surf, cx, cy, fallbackGz) : fallbackGz;
+
+    const maxDim = Math.max(L, W);
+    const defaultRadius = maxDim <= 1.6 ? 2.6 : Math.min(5.0, Math.max(3.4, maxDim * 0.65));
+    const searchRadius = Number.isFinite(Number(options.searchRadius)) && Number(options.searchRadius) > 0.5
+      ? Number(options.searchRadius)
+      : defaultRadius;
+    const maxYawSearchDeg = Number.isFinite(Number(options.maxYawSearchDeg)) && Number(options.maxYawSearchDeg) > 0
+      ? Math.min(45, Number(options.maxYawSearchDeg))
+      : 18;
+
+    const hasPred = Array.isArray(options.predictedCenter)
+      && options.predictedCenter.length >= 2
+      && Number.isFinite(Number(options.predictedCenter[0]))
+      && Number.isFinite(Number(options.predictedCenter[1]))
+      && Math.hypot(Number(options.predictedCenter[0]) - cx, Number(options.predictedCenter[1]) - cy) <= 6.5;
+    const predX = hasPred ? Number(options.predictedCenter[0]) : cx;
+    const predY = hasPred ? Number(options.predictedCenter[1]) : cy;
+
+    const otherList = [];
+    for (const o of options.otherCuboids || []) {
+      const optsArr = Array.isArray(o) ? o : (o && o.points);
+      if (!optsArr || optsArr.length < 9) continue;
+      const ohx = Math.max(0.08, Math.abs(Number(optsArr[6]) || 0) * 0.5 - 0.05);
+      const ohy = Math.max(0.08, Math.abs(Number(optsArr[7]) || 0) * 0.5 - 0.05);
+      const ohz = Math.max(0.08, Math.abs(Number(optsArr[8]) || 0) * 0.5 - 0.05);
+      const oR = eulerXYZMatrix(optsArr[3] || 0, optsArr[4] || 0, optsArr[5] || 0);
+      otherList.push({
+        cx: Number(optsArr[0]) || 0,
+        cy: Number(optsArr[1]) || 0,
+        cz: Number(optsArr[2]) || 0,
+        r00: oR[0][0], r01: oR[1][0], r02: oR[2][0],
+        r10: oR[0][1], r11: oR[1][1], r12: oR[2][1],
+        r20: oR[0][2], r21: oR[1][2], r22: oR[2][2],
+        hx: ohx,
+        hy: ohy,
+        hz: ohz,
+        maxR2: (ohx + ohy + ohz) * (ohx + ohy + ohz) + 0.5,
+      });
+    }
+
+    const boundR = searchRadius + maxDim * 0.5 + 1.1;
+    const boundR2 = boundR * boundR;
+    const excludeEgo = Math.hypot(cx, cy) > 2.2;
+    const egoR2 = 1.65 * 1.65;
+    const maxRelZCap = Math.max(H + 1.2, 2.5);
+
+    const voxSize = 0.18;
+    const voxelMap = new Map();
+    let totalCandidatePts = 0;
+    const n = Math.floor(positions.length / 3);
+    for (let i = 0; i < n; i++) {
+      const i3 = i * 3;
+      const px = positions[i3];
+      const py = positions[i3 + 1];
+      const pz = positions[i3 + 2];
+      if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
+      if (excludeEgo && px * px + py * py < egoR2) continue;
+
+      const dx1 = px - cx;
+      const dy1 = py - cy;
+      let inRange = dx1 * dx1 + dy1 * dy1 <= boundR2;
+      if (!inRange && hasPred) {
+        const dx2 = px - predX;
+        const dy2 = py - predY;
+        inRange = dx2 * dx2 + dy2 * dy2 <= boundR2;
+      }
+      if (!inRange) continue;
+
+      const ptGz = (hasSurf ? sampleGroundSurfaceZ(surf, px, py, centerGz) : centerGz) + zOff;
+      const relZ = pz - ptGz;
+      if (relZ < 0.16 || relZ > maxRelZCap) continue;
+
+      let masked = false;
+      for (let k = 0; k < otherList.length; k++) {
+        const ob = otherList[k];
+        const odx = px - ob.cx;
+        const ody = py - ob.cy;
+        const odz = pz - ob.cz;
+        if (odx * odx + ody * ody + odz * odz > ob.maxR2) continue;
+        const olx = ob.r00 * odx + ob.r01 * ody + ob.r02 * odz;
+        if (Math.abs(olx) > ob.hx) continue;
+        const oly = ob.r10 * odx + ob.r11 * ody + ob.r12 * odz;
+        if (Math.abs(oly) > ob.hy) continue;
+        const olz = ob.r20 * odx + ob.r21 * ody + ob.r22 * odz;
+        if (Math.abs(olz) <= ob.hz) {
+          masked = true;
+          break;
+        }
+      }
+      if (masked) continue;
+
+      const vx = Math.round(px / voxSize);
+      const vy = Math.round(py / voxSize);
+      const vz = Math.round(pz / voxSize);
+      const vKey = `${vx}:${vy}:${vz}`;
+      let cell = voxelMap.get(vKey);
+      if (!cell) {
+        cell = { sx: px, sy: py, sr: relZ, count: 1 };
+        voxelMap.set(vKey, cell);
+      } else {
+        cell.sx += px;
+        cell.sy += py;
+        cell.sr += relZ;
+        cell.count += 1;
+      }
+      totalCandidatePts++;
+    }
+
+    if (voxelMap.size < 4 || totalCandidatePts < 5) {
+      return { ok: false, reason: 'no_points', matchedPoints: totalCandidatePts, points: cuboidPoints };
+    }
+
+    const voxels = [];
+    for (const c of voxelMap.values()) {
+      voxels.push({ x: c.sx / c.count, y: c.sy / c.count, relZ: c.sr / c.count, count: c.count });
+    }
+
+    // Build 2D connected clusters for rapid discovery of larger inter-frame object shifts
+    const clCell = 0.75;
+    const cellGroups = new Map();
+    for (let i = 0; i < voxels.length; i++) {
+      const v = voxels[i];
+      if (v.relZ > H + 0.45) continue;
+      const gx = Math.round(v.x / clCell);
+      const gy = Math.round(v.y / clCell);
+      const gKey = gx * 100003 + gy;
+      let grp = cellGroups.get(gKey);
+      if (!grp) {
+        grp = { gx, gy, sx: v.x, sy: v.y, cnt: 1, visited: false };
+        cellGroups.set(gKey, grp);
+      } else {
+        grp.sx += v.x;
+        grp.sy += v.y;
+        grp.cnt += 1;
+      }
+    }
+    const clusterSeeds = [];
+    for (const grp of cellGroups.values()) {
+      if (grp.visited) continue;
+      const queue = [grp];
+      grp.visited = true;
+      let sumX = 0; let sumY = 0; let sumCnt = 0;
+      while (queue.length) {
+        const cur = queue.pop();
+        sumX += cur.sx;
+        sumY += cur.sy;
+        sumCnt += cur.cnt;
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            const nb = cellGroups.get((cur.gx + dx) * 100003 + (cur.gy + dy));
+            if (nb && !nb.visited) {
+              nb.visited = true;
+              queue.push(nb);
+            }
+          }
+        }
+      }
+      if (sumCnt >= 3) {
+        const clX = sumX / sumCnt;
+        const clY = sumY / sumCnt;
+        if (Math.hypot(clX - predX, clY - predY) <= searchRadius + 1.5) {
+          clusterSeeds.push([clX, clY]);
+        }
+      }
+    }
+
+    const outerHalfX = hl + 0.55;
+    const outerHalfY = hw + 0.55;
+    const evalMaxR2 = (outerHalfX + outerHalfY) * (outerHalfX + outerHalfY);
+    const evaluatePose = (tx, ty, yawRad) => {
+      const cyw = Math.cos(yawRad);
+      const syw = Math.sin(yawRad);
+      let insideVox = 0;
+      let insidePts = 0;
+      let shellVox = 0;
+      let haloVox = 0;
+      let overheadVox = 0;
+      let maxRelZ = 0;
+
+      for (let i = 0; i < voxels.length; i++) {
+        const v = voxels[i];
+        const dx = v.x - tx;
+        const dy = v.y - ty;
+        if (dx * dx + dy * dy > evalMaxR2) continue;
+
+        const absLx = Math.abs(cyw * dx + syw * dy);
+        const absLy = Math.abs(-syw * dx + cyw * dy);
+        if (absLx > outerHalfX || absLy > outerHalfY) continue;
+
+        const inXY = absLx <= hl + 0.06 && absLy <= hw + 0.06;
+        if (inXY) {
+          if (v.relZ > H + 0.45) {
+            overheadVox++;
+          } else {
+            insideVox++;
+            insidePts += v.count;
+            if (v.relZ > maxRelZ) maxRelZ = v.relZ;
+            if (absLx >= hl - 0.35 || absLy >= hw - 0.35) {
+              shellVox++;
+            }
+          }
+        } else if ((absLx > hl + 0.10 || absLy > hw + 0.10) && v.relZ <= H + 0.45) {
+          haloVox++;
+        }
+      }
+
+      const heightDiff = insideVox > 0 ? Math.max(0, Math.abs(maxRelZ - H) - 0.35) : H;
+      const distAnchor = Math.hypot(tx - predX, ty - predY);
+      const dYawDeg = Math.abs(wrapAngleRad(yawRad - baseYaw)) * (180 / Math.PI);
+      const score = (
+        insideVox * 1.4 +
+        shellVox * 1.0 -
+        haloVox * 0.95 -
+        overheadVox * 1.6 -
+        heightDiff * Math.max(1.5, insideVox * 0.12) -
+        distAnchor * 0.45 -
+        dYawDeg * 0.08
+      );
+      return { x: tx, y: ty, yaw: yawRad, insideVox, insidePts, shellVox, score };
+    };
+
+    const cB = Math.cos(baseYaw);
+    const sB = Math.sin(baseYaw);
+    const latRadius = Math.min(searchRadius, Math.max(2.2, W * 0.9 + 1.2));
+    const coarseDegList = [-Math.min(10, maxYawSearchDeg), 0, Math.min(10, maxYawSearchDeg)];
+    const coarseCandidates = [];
+
+    for (let du = -searchRadius; du <= searchRadius + 1e-6; du += 0.45) {
+      for (let dv = -latRadius; dv <= latRadius + 1e-6; dv += 0.40) {
+        const tx = predX + cB * du - sB * dv;
+        const ty = predY + sB * du + cB * dv;
+        for (const deg of coarseDegList) {
+          coarseCandidates.push(evaluatePose(tx, ty, wrapAngleRad(baseYaw + (deg * Math.PI) / 180)));
+        }
+      }
+    }
+    for (const [sx, sy] of [[cx, cy], [predX, predY], ...clusterSeeds]) {
+      for (const deg of coarseDegList) {
+        coarseCandidates.push(evaluatePose(sx, sy, wrapAngleRad(baseYaw + (deg * Math.PI) / 180)));
+      }
+    }
+
+    coarseCandidates.sort((a, b) => b.score - a.score);
+    const topSeeds = [];
+    for (const c of coarseCandidates) {
+      if (topSeeds.length >= 6) break;
+      if (topSeeds.every((s) => Math.hypot(s.x - c.x, s.y - c.y) >= 0.35 || Math.abs(wrapAngleRad(s.yaw - c.yaw)) > 0.12)) {
+        topSeeds.push(c);
+      }
+    }
+
+    let best = topSeeds[0] || evaluatePose(predX, predY, baseYaw);
+    const maxYawRad = (maxYawSearchDeg * Math.PI) / 180;
+    for (const seed of topSeeds) {
+      for (let dx = -0.36; dx <= 0.36 + 1e-6; dx += 0.12) {
+        for (let dy = -0.36; dy <= 0.36 + 1e-6; dy += 0.12) {
+          for (let dyDeg = -6; dyDeg <= 6 + 1e-6; dyDeg += 3) {
+            const dYaw = wrapAngleRad(seed.yaw + (dyDeg * Math.PI) / 180 - baseYaw);
+            const clampedYaw = wrapAngleRad(baseYaw + Math.max(-maxYawRad, Math.min(maxYawRad, dYaw)));
+            const res = evaluatePose(seed.x + dx, seed.y + dy, clampedYaw);
+            if (res.score > best.score) best = res;
+          }
+        }
+      }
+    }
+
+    const polishCenter = { ...best };
+    for (let dx = -0.10; dx <= 0.10 + 1e-6; dx += 0.035) {
+      for (let dy = -0.10; dy <= 0.10 + 1e-6; dy += 0.035) {
+        for (let dyDeg = -2; dyDeg <= 2 + 1e-6; dyDeg += 1) {
+          const dYaw = wrapAngleRad(polishCenter.yaw + (dyDeg * Math.PI) / 180 - baseYaw);
+          const clampedYaw = wrapAngleRad(baseYaw + Math.max(-maxYawRad, Math.min(maxYawRad, dYaw)));
+          const res = evaluatePose(polishCenter.x + dx, polishCenter.y + dy, clampedYaw);
+          if (res.score > best.score) best = res;
+        }
+      }
+    }
+
+    const minPtsRequired = Math.max(5, Math.min(8, Math.floor(totalCandidatePts * 0.08)));
+    if (best.insidePts < minPtsRequired || best.insideVox < 3 || best.score <= 0) {
+      return { ok: false, reason: 'low_confidence', matchedPoints: best.insidePts, points: cuboidPoints };
+    }
+
+    const cand = [best.x, best.y, cz, rx || 0, ry || 0, best.yaw, rawL, rawW, rawH];
+    let finalPts = cand;
+    let tilted = false;
+    let localRollDeg = 0;
+    let localPitchDeg = 0;
+    if (options.autoGround !== false) {
+      const snap = computeGroundSnappedPointsOnSurface(cand, surf, fallbackGz, zOff, {
+        avoidSink: true,
+        tiltToSlope: options.tiltToSlope !== false,
+      });
+      finalPts = snap.points;
+      tilted = Boolean(snap.tilted);
+      localRollDeg = snap.localRollDeg || 0;
+      localPitchDeg = snap.localPitchDeg || 0;
+    }
+
+    return {
+      ok: true,
+      points: finalPts,
+      shiftM: Math.hypot(finalPts[0] - cx, finalPts[1] - cy),
+      deltaYawDeg: Math.round(((wrapAngleRad(best.yaw - baseYaw) * 180) / Math.PI) * 10) / 10,
+      matchedPoints: best.insidePts,
+      insideVox: best.insideVox,
+      score: Math.round(best.score * 100) / 100,
+      tilted,
+      localRollDeg,
+      localPitchDeg,
+    };
   }
 
   function computeLShapeYaw(positions, cuboidPoints, searchDeg = 35, options = {}) {
@@ -3316,6 +3820,7 @@
     computeHeightColors,
     estimateLocalGroundZForCuboid,
     computeGroundSnappedPoints,
+    computeGroundSlopeTiltForCuboid,
     computeCuboidSurfaceGroundZ,
     computeGroundSnappedPointsOnSurface,
     computeOrthoAxisHandles,
@@ -3324,6 +3829,7 @@
     computeEffectiveCuboidBrightness,
     applyBrightnessToHex,
     computeTightFitBox,
+    computeTrackedBoxAlignment,
     computeLShapeYaw,
     computePriorSizedBox,
     computeTrackSizeSyncedPoints,
