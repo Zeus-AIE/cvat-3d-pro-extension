@@ -2354,90 +2354,7 @@ runTest('ground_snap_3d_slope_tilt_eliminates_sinking', () => {
   assert.strictEqual(flatTilt.ry, 0);
 });
 
-runTest('assisted_tracking_auto_snap_to_nearby_object', async () => {
-  // Sloped road terrain z(x,y) = -1.70 + 0.04*x - 0.02*y
-  const pts = [];
-  const gzAt = (x, y) => -1.70 + 0.04 * x - 0.02 * y;
-  for (let x = -16; x <= 28; x += 0.9) {
-    for (let y = -16; y <= 16; y += 0.9) {
-      pts.push(x, y, gzAt(x, y));
-    }
-  }
-
-  // Target tracked car has moved from (10.0, 0.0, yaw=0.2) to (11.8, 0.4, yaw=0.2 + 7deg)
-  const targetX = 11.8;
-  const targetY = 0.4;
-  const targetYaw = 0.2 + (7 * Math.PI) / 180;
-  const cT = Math.cos(targetYaw);
-  const sT = Math.sin(targetYaw);
-  for (let lx = -2.2; lx <= 2.21; lx += 0.28) {
-    for (let ly = -0.92; ly <= 0.93; ly += 0.30) {
-      for (const relZ of [0.28, 0.72, 1.18, 1.48]) {
-        if (Math.abs(lx) < 1.9 && Math.abs(ly) < 0.7 && relZ < 1.4) continue; // outer shell like LiDAR
-        const wx = targetX + cT * lx - sT * ly;
-        const wy = targetY + sT * lx + cT * ly;
-        pts.push(wx, wy, gzAt(wx, wy) + relZ);
-      }
-    }
-  }
-
-  // Neighboring annotated car behind at (6.0, -0.2) (must be ignored via otherCuboids mask!)
-  const otherCar = [6.0, -0.2, gzAt(6.0, -0.2) + 0.78, 0, 0, 0.2, 4.5, 1.9, 1.55];
-  for (let lx = -2.1; lx <= 2.1; lx += 0.3) {
-    for (let ly = -0.85; ly <= 0.85; ly += 0.35) {
-      const wx = 6.0 + lx;
-      const wy = -0.2 + ly;
-      pts.push(wx, wy, gzAt(wx, wy) + 0.75);
-    }
-  }
-
-  // Tall 3.5m street pole distractor nearby at (14.2, 2.3)
-  for (let z = 0.3; z <= 3.6; z += 0.25) {
-    pts.push(14.2, 2.3, gzAt(14.2, 2.3) + z);
-    pts.push(14.3, 2.35, gzAt(14.3, 2.35) + z);
-  }
-
-  const posArr = new Float32Array(pts);
-  const prevBox = [10.0, 0.0, -1.0, 0, 0, 0.2, 4.5, 1.9, 1.55];
-  const res = M.computeTrackedBoxAlignment(posArr, prevBox, {
-    otherCuboids: [otherCar],
-    fallbackGroundZ: -1.70,
-    autoGround: true,
-    tiltToSlope: true,
-  });
-  assert.strictEqual(res.ok, true);
-  assert.ok(Math.hypot(res.points[0] - targetX, res.points[1] - targetY) < 0.25, `Tracked center err too large: (${res.points[0].toFixed(2)}, ${res.points[1].toFixed(2)})`);
-  const yawErrDeg = Math.abs(Math.atan2(Math.sin(res.points[5] - targetYaw), Math.cos(res.points[5] - targetYaw))) * (180 / Math.PI);
-  assert.ok(yawErrDeg < 3.5, `Tracked yaw err ${yawErrDeg.toFixed(2)} deg exceeds 3.5 deg`);
-  assert.deepStrictEqual(res.points.slice(6, 9), [4.5, 1.9, 1.55]);
-  assert.strictEqual(res.tilted, true);
-
-  // Empty occluded region must safely return ok: false without teleporting
-  const emptyRes = M.computeTrackedBoxAlignment(posArr, [-14, -14, -1.0, 0, 0, 0, 4.5, 1.9, 1.55], {
-    fallbackGroundZ: -1.70,
-  });
-  assert.strictEqual(emptyRes.ok, false);
-
-  // Full 16-element CVAT cuboid points preservation & long L-shape bus (12.6m x 3.1m x 3.2m) longitudinal shift +3.8m
-  const busPts = [];
-  for (let x = -12; x <= 26; x += 1.0) {
-    for (let y = -10; y <= 14; y += 1.0) busPts.push(x, y, -1.70);
-  }
-  const busCenterX = 10.8;
-  const busCenterY = 4.0;
-  // Visible L-shape: left side wall (ly = -1.52) + front bumper (lx = +6.25) across 12.6m x 3.1m x 3.2m bus
-  for (let lx = -5.8; lx <= 6.26; lx += 0.35) {
-    for (const relZ of [0.35, 1.1, 2.0, 2.95]) busPts.push(busCenterX + lx, busCenterY - 1.52, -1.70 + relZ);
-  }
-  for (let ly = -1.52; ly <= 1.52; ly += 0.35) {
-    for (const relZ of [0.35, 1.1, 2.0, 2.95]) busPts.push(busCenterX + 6.26, busCenterY + ly, -1.70 + relZ);
-  }
-  const cvat16Bus = [7.0, 4.0, -0.1, 0, 0, 0, 12.6, 3.1, 3.2, 0, 0, 0, 0, 0, 0, 0];
-  const busTrack = M.computeTrackedBoxAlignment(new Float32Array(busPts), cvat16Bus, { fallbackGroundZ: -1.70 });
-  assert.strictEqual(busTrack.ok, true);
-  assert.strictEqual(busTrack.points.length, 16, 'CVAT cuboid points array must preserve all 16 elements');
-  assert.ok(Math.hypot(busTrack.points[0] - busCenterX, busTrack.points[1] - busCenterY) < 0.35, `Long L-shape bus shift err too large: (${busTrack.points[0].toFixed(2)}, ${busTrack.points[1].toFixed(2)})`);
-
+runTest('cvat_bridge_preserves_16_element_cuboid_format', async () => {
   // cvat_bridge.js updateCuboidPoints pads/preserves 16-element cuboid array on save
   let dispatchedPoints = null;
   const brSb = {
@@ -2467,16 +2384,19 @@ runTest('assisted_tracking_auto_snap_to_nearby_object', async () => {
     [1, 2, -0.9, 0, 0, 0, 4.5, 1.9, 1.55],
   );
   assert.strictEqual(dispatchedPoints.length, 16, 'cvat_bridge must preserve 16-element cuboid format for CVAT schema');
+  assert.deepStrictEqual(Array.from(dispatchedPoints.slice(0, 9)), [1, 2, -0.9, 0, 0, 0, 4.5, 1.9, 1.55]);
+  assert.deepStrictEqual(Array.from(dispatchedPoints.slice(9)), [0, 0, 0, 0, 0, 0, 0]);
 
-  // Wiring check for KeyE, UI button & checkboxes
+  // Verify Nghiêng theo dốc remains wired and Assisted Tracking Auto-Snap is completely removed
   const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
   const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
   const smartSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'smart_tools.js'), 'utf8');
-  assert.ok(nudgeSrc.includes("event.code === 'KeyE'") && nudgeSrc.includes('trackSnapSelectedBox'));
+  assert.strictEqual(typeof M.computeTrackedBoxAlignment, 'undefined');
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(M.DEFAULT_SETTINGS, 'autoTrackOnFrameChange'), false);
+  assert.ok(!nudgeSrc.includes("event.code === 'KeyE'"));
   assert.ok(panelSrc.includes('Nghiêng theo dốc') && panelSrc.includes('tiltBoxToGround'));
-  assert.ok(panelSrc.includes('Tự bắt Track') && panelSrc.includes('autoTrackOnFrameChange'));
-  assert.ok(panelSrc.includes("'◎ Bắt'") && panelSrc.includes("'E'"));
-  assert.ok(smartSrc.includes('computeTrackedBoxAlignment') && smartSrc.includes('scheduleAutoTrackForFrame'));
+  assert.ok(!panelSrc.includes('autoTrackOnFrameChange') && !panelSrc.includes("'◎ Bắt'"));
+  assert.ok(!smartSrc.includes('trackSnapSelectedBox') && !smartSrc.includes('scheduleAutoTrackForFrame'));
 });
 
 runTest('realtime_2d_camera_switch_resize_per_cam_and_hover', () => {

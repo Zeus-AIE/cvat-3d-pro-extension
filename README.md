@@ -24,7 +24,7 @@
   - Di chuyển đồng bộ khối hộp cùng toàn bộ các điểm điều chỉnh, giữ `Shift` để căn tinh mịn, nháy đúp nút `Z` để chạm đất ngay.
 - **Hướng tạo hộp mới & Bộ công cụ gán nhãn thông minh**:
   - Đặt trước góc hướng tạo hộp (`0°`, `+90°`, `-90°`, `180°` hoặc góc bất kỳ) để hộp mới sinh ra khớp ngay chiều xe quy định của dự án.
-  - Tích hợp **Fit sát điểm (`T`)**, **Căn thẳng hướng (`Y`)**, **Bám đất (`B`)**, **Áp kích thước chuẩn theo nhãn (`W`)**, **Đồng bộ kích thước theo Track (`S`)**, **Trợ lý bắt vật thể Track (`E` & tự bám khi sang frame mới)**, và **Kiểm lỗi nhanh (`Q`)**.
+  - Tích hợp **Fit sát điểm (`T`)**, **Căn thẳng hướng (`Y`)**, **Bám đất (`B`)**, **Áp kích thước chuẩn theo nhãn (`W`)**, **Đồng bộ kích thước theo Track (`S`)**, và **Kiểm lỗi nhanh (`Q`)**.
 - **Hiển thị Point Cloud & Cuboid ổn định, sắc nét**:
   - Đổi 3 chế độ màu point cloud (`Màu gốc`, `Trắng #FFF`, `Theo chiều cao Z`), 6 hình dạng điểm, cỡ điểm, độ sáng làm nổi bật điểm nằm trong hộp, cùng 5 kiểu hiển thị hộp không gây chớp nháy.
 
@@ -58,7 +58,6 @@
 | **`↻ 180°`** | `R` | Lật ngược đầu hộp `180°` (`Shift+R`: `+90°`, `Alt+R`: `-90°`) |
 | **`◫ Prior`** | `W` / `Shift+W` | Áp kích thước chuẩn theo nhãn (`Car`, `Bus`, `Truck`, `Pedestrian`...) |
 | **`⇄ Track`** | `S` / `Shift+S` | Đồng bộ kích thước `Dài×Rộng×Cao` cho toàn bộ keyframe cùng Tracking ID |
-| **`◎ Bắt`** | `E` / `Shift+E` | Dịch chuyển hộp vào đúng cụm điểm đối tượng lân cận khớp kích thước |
 | **`✓ QA`** | `Q` | Lần lượt nhảy tới các hộp nghi lỗi (trống điểm, bay, lún đất, ngoài tầm, chồng lấn) |
 | **`✕ >50m`** | — | Xóa hàng loạt các hộp nằm ngoài bán kính cảnh báo (có xác nhận) |
 
@@ -69,12 +68,11 @@
 2. **Nền đất giả & Nghiêng theo dốc**:
    - Bật **Nền đất giả** để hiện bảng chọn màu nền, bật/tắt lưới ô (`⊞ Ô`), chỉnh mật độ ô/m, độ mờ (`Mờ`) và nâng hạ cao độ nền (`Z+`).
    - Bật **Báo lún đất** để tô màu cảnh báo khi cạnh/góc hộp chìm xuống dưới mặt đường (`> 3 cm`).
-   - Bật **Nghiêng theo dốc** để các thao tác `B`, `T`, `W`, `E` tự cân chỉnh độ nghiêng dọc/ngang khớp mặt đường dốc.
+   - Bật **Nghiêng theo dốc** để các thao tác `B`, `T`, `W` tự cân chỉnh độ nghiêng dọc/ngang khớp mặt đường dốc.
 3. **Khóa trục X/Y/Z**: Bật tay cầm ngoài cạnh ở góc nhìn `Top / Side / Front`:
    - Kéo theo từng trục riêng biệt, không bị lệch sang trục còn lại.
    - Giữ **`Shift`** để di chuyển tinh mịn `5×`; giữ **`Alt`** khi kéo `Z` để bỏ qua hít mặt đất tạm thời; nhấn **`Esc`** để hủy thao tác kéo.
 4. **Hướng tạo hộp mới (`Hướng:`)**: Chọn sẵn góc (`0°`, `+90°`, `-90°`, `180°`) hoặc bấm **`⌖ Lấy góc`** từ một hộp chuẩn để mọi hộp tạo mới tự xoay đúng chiều quy định.
-5. **Tự bắt Track**: Khi bật, mỗi lần chuyển sang frame tiếp theo, các Track chưa gắn keyframe sẽ tự dịch chuyển theo cụm điểm của đối tượng tương ứng.
 
 #### Tab `2D` — Chiếu 3D → 2D trên CVAT Local
 
@@ -100,7 +98,6 @@
 | `T` | Fit hộp sát cụm điểm & bám đất |
 | `Y` | Căn thẳng góc hướng (Yaw) theo điểm trong hộp |
 | `B` / `Shift + B` | Bám & nghiêng đáy hộp theo dốc mặt đất / cả frame |
-| `E` / `Shift + E` | Bắt Track vào cụm điểm đối tượng lân cận / cả frame |
 | `Z` | Bật / tắt lớp mặt đất giả |
 | `R` / `Shift + R` / `Alt + R` | Xoay hướng hộp `180°` / `+90°` / `-90°` |
 | `W` / `Shift + W` | Áp kích thước chuẩn theo nhãn / cả frame |

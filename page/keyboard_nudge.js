@@ -196,16 +196,6 @@
       return;
     }
 
-    if (event.code === 'KeyE' && !event.altKey && smart && typeof smart.trackSnapSelectedBox === 'function') {
-      const rt = B.get3DRuntime(activeStore);
-      if (rt && (event.shiftKey || rt.activatedStateID !== null)) {
-        event.preventDefault();
-        event.stopPropagation();
-        await smart.trackSnapSelectedBox(Boolean(event.shiftKey));
-      }
-      return;
-    }
-
     if (event.code === 'KeyR') {
       const rt = B.get3DRuntime(activeStore);
       if (rt && rt.activatedStateID !== null) {

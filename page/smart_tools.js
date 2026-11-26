@@ -20,9 +20,6 @@
   let lastToastUntilMs = 0;
   let trackedJobKey = null;
   let trackedFrameNum = null;
-  let lastCloudArrayRef = null;
-  let pendingAutoTrackRaf = null;
-  const trackFrameHistory = new Map();
   const knownClientIDs = new Set();
   const orientingIds = new Set();
 
@@ -394,203 +391,6 @@
     return deleted;
   }
 
-  function recordTrackHistory(rt) {
-    if (!rt || !Number.isInteger(rt.frameNumber)) return;
-    const liveById = new Map(
-      B.getCuboidsWithLiveTransforms(activeStore, rt.canvasInstance)
-        .filter((c) => c && c.clientID !== null && c.points && c.points.length >= 9)
-        .map((c) => [c.clientID, c.points]),
-    );
-    for (const st of rt.states || []) {
-      if (!st || st.shapeType !== 'cuboid' || st.hidden || st.outside || st.clientID === null || st.clientID === undefined) {
-        continue;
-      }
-      const pts = liveById.get(st.clientID) || st.points;
-      if (!pts || pts.length < 9) continue;
-      const prev = trackFrameHistory.get(st.clientID);
-      let velX = prev ? prev.velX : 0;
-      let velY = prev ? prev.velY : 0;
-      if (prev && rt.frameNumber > prev.frame && rt.frameNumber - prev.frame <= 3) {
-        const dt = rt.frameNumber - prev.frame;
-        velX = (pts[0] - prev.points[0]) / dt;
-        velY = (pts[1] - prev.points[1]) / dt;
-      }
-      trackFrameHistory.set(st.clientID, {
-        frame: rt.frameNumber,
-        points: [...pts],
-        velX,
-        velY,
-      });
-    }
-  }
-
-  async function trackSnapSelectedBox(allOnFrame = false, opts = {}) {
-    if (!activeStore) return 0;
-    const rt = B.get3DRuntime(activeStore);
-    if (!rt) return 0;
-    const { positions, rawGroundZ, zOffset, settings } = getPositionsAndGround(rt);
-    if (!positions || positions.length < 3) {
-      if (!opts.silent) setToast('Chưa có point cloud để bắt Track', 'warn');
-      return 0;
-    }
-    if (positions !== lastCloudArrayRef) lastCloudArrayRef = positions;
-
-    const mutableAll = (rt.states || []).filter(
-      (s) => s && s.shapeType === 'cuboid' && !s.lock && !s.hidden && !s.outside && !s.pinned && s.points && s.points.length >= 9,
-    );
-    let targets = [];
-    if (allOnFrame) {
-      targets = opts.tracksOnly
-        ? mutableAll.filter((s) => s.objectType === 'track' && s.keyframe !== true)
-        : mutableAll;
-    } else {
-      const sel = getSelectedMutableState(rt);
-      if (sel) targets = [sel];
-    }
-
-    if (!targets.length) {
-      if (!allOnFrame && !opts.silent) {
-        setToast('Chọn 1 cuboid trước khi ◎ Bắt Track (E)', 'warn');
-      }
-      return 0;
-    }
-
-    const liveById = new Map(
-      B.getCuboidsWithLiveTransforms(activeStore, rt.canvasInstance)
-        .filter((c) => c && c.clientID !== null && c.points && c.points.length >= 9)
-        .map((c) => [c.clientID, c.points]),
-    );
-
-    // Mask points already belonging to other visible cuboids on this frame
-    const effectivePtsById = new Map();
-    for (const s of rt.states || []) {
-      if (!s || s.shapeType !== 'cuboid' || s.hidden || s.outside) continue;
-      const p = liveById.get(s.clientID) || s.points;
-      if (p && p.length >= 9) effectivePtsById.set(s.clientID, [...p]);
-    }
-
-    const updates = [];
-    let lastAlign = null;
-    for (const st of targets) {
-      const basePts = liveById.get(st.clientID) || st.points;
-      if (!basePts || basePts.length < 9) continue;
-
-      const hist = trackFrameHistory.get(st.clientID);
-      let predictedCenter = null;
-      if (hist && rt.frameNumber > hist.frame && rt.frameNumber - hist.frame <= 3) {
-        const dt = rt.frameNumber - hist.frame;
-        if (Math.hypot(hist.velX, hist.velY) > 0.05) {
-          predictedCenter = [
-            hist.points[0] + hist.velX * dt,
-            hist.points[1] + hist.velY * dt,
-          ];
-        }
-      }
-
-      const otherCuboids = [];
-      for (const [oid, oPts] of effectivePtsById.entries()) {
-        if (oid !== st.clientID) otherCuboids.push(oPts);
-      }
-
-      const align = M.computeTrackedBoxAlignment(positions, basePts, {
-        fallbackGroundZ: rawGroundZ,
-        groundZOffset: zOffset,
-        predictedCenter,
-        otherCuboids,
-        autoGround: settings.autoGroundOnFit !== false,
-        tiltToSlope: settings.tiltBoxToGround !== false,
-      });
-      if (align.ok) {
-        lastAlign = align;
-        effectivePtsById.set(st.clientID, align.points);
-        trackFrameHistory.set(st.clientID, {
-          frame: rt.frameNumber,
-          points: [...align.points],
-          velX: hist && rt.frameNumber > hist.frame ? (align.points[0] - hist.points[0]) / (rt.frameNumber - hist.frame) : 0,
-          velY: hist && rt.frameNumber > hist.frame ? (align.points[1] - hist.points[1]) / (rt.frameNumber - hist.frame) : 0,
-        });
-        const moved = Math.hypot(
-          align.points[0] - basePts[0],
-          align.points[1] - basePts[1],
-          align.points[2] - basePts[2],
-        );
-        const yawChg = Math.abs(align.deltaYawDeg) + Math.abs((align.points[3] || 0) - (basePts[3] || 0)) * 57.3 + Math.abs((align.points[4] || 0) - (basePts[4] || 0)) * 57.3;
-        if (moved >= 0.015 || yawChg >= 0.3) {
-          updates.push({ stateObj: st, nextPoints: align.points });
-        }
-      }
-    }
-
-    if (!updates.length) {
-      if (!opts.silent) {
-        if (targets.length === 1) {
-          setToast(lastAlign && lastAlign.ok ? `◎ Box #${targets[0].clientID} đã khớp sát vật thể` : `◎ Không tìm thấy cụm điểm phù hợp gần box #${targets[0].clientID}`, lastAlign && lastAlign.ok ? 'ok' : 'warn');
-        } else {
-          setToast('◎ Không có box nào cần dịch chuyển thêm ở frame này', 'info');
-        }
-      }
-      return 0;
-    }
-
-    let saved = 0;
-    if (updates.length > 1 && typeof B.updateCuboidsPointsBatch === 'function') {
-      saved = await B.updateCuboidsPointsBatch(activeStore, updates);
-    } else {
-      for (const item of updates) {
-        if (await B.updateCuboidPoints(activeStore, item.stateObj, item.nextPoints)) saved++;
-      }
-    }
-    if (window.__CVAT3DPRO_PROJ2D__) {
-      if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
-      else window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
-    }
-
-    if (saved > 0 && !opts.silent) {
-      if (updates.length === 1 && lastAlign) {
-        const prefix = opts.auto ? '◎ Tự bắt Track' : '◎ Bắt Track';
-        setToast(
-          `${prefix} #${updates[0].stateObj.clientID}: dịch ${lastAlign.shiftM.toFixed(2)}m, ΔYaw ${lastAlign.deltaYawDeg >= 0 ? '+' : ''}${lastAlign.deltaYawDeg.toFixed(1)}° (${lastAlign.matchedPoints} pts)`,
-          'ok',
-        );
-      } else {
-        setToast(
-          `${opts.auto ? '◎ Tự bắt' : '◎ Đã bắt'} ${saved}/${targets.length} box vào vật thể gần nhất`,
-          'ok',
-        );
-      }
-    }
-    return saved;
-  }
-
-  function cancelPendingAutoTrack() {
-    if (pendingAutoTrackRaf !== null && typeof window.cancelAnimationFrame === 'function') {
-      window.cancelAnimationFrame(pendingAutoTrackRaf);
-    }
-    pendingAutoTrackRaf = null;
-  }
-
-  function scheduleAutoTrackForFrame(store, targetFrame, prevCloudRef) {
-    cancelPendingAutoTrack();
-    if (typeof window.requestAnimationFrame !== 'function') return;
-    let attempts = 0;
-    const step = () => {
-      pendingAutoTrackRaf = null;
-      if (!activeStore || activeStore !== store) return;
-      const rt = B.get3DRuntime(store);
-      if (!rt || rt.frameNumber !== targetFrame) return;
-      const { positions } = getPositionsAndGround(rt);
-      if (positions && positions.length >= 3 && (!prevCloudRef || positions !== prevCloudRef || attempts >= 20)) {
-        lastCloudArrayRef = positions;
-        trackSnapSelectedBox(true, { tracksOnly: true, auto: true });
-        return;
-      }
-      if (++attempts < 75) {
-        pendingAutoTrackRaf = window.requestAnimationFrame(step);
-      }
-    };
-    pendingAutoTrackRaf = window.requestAnimationFrame(step);
-  }
-
   function seedKnownCuboids(store) {
     const rt = store ? B.get3DRuntime(store) : null;
     if (!rt) return;
@@ -602,9 +402,6 @@
         knownClientIDs.add(st.clientID);
       }
     }
-    const { positions } = getPositionsAndGround(rt);
-    if (positions) lastCloudArrayRef = positions;
-    recordTrackHistory(rt);
   }
 
   function handleStoreChangeForAutoOrient(store) {
@@ -612,15 +409,9 @@
     if (!rt) return;
     const jobKey = `${rt.job.taskId || 0}:${rt.job.id}`;
     if (jobKey !== trackedJobKey || rt.frameNumber !== trackedFrameNum) {
-      const sameJob = jobKey === trackedJobKey;
-      const prevFrame = trackedFrameNum;
-      const prevCloud = lastCloudArrayRef;
-      if (!sameJob) {
+      if (jobKey !== trackedJobKey) {
         knownClientIDs.clear();
         orientingIds.clear();
-        trackFrameHistory.clear();
-        lastCloudArrayRef = null;
-        cancelPendingAutoTrack();
       }
       trackedJobKey = jobKey;
       trackedFrameNum = rt.frameNumber;
@@ -629,16 +420,8 @@
           knownClientIDs.add(st.clientID);
         }
       }
-      if (sameJob && B.getSettings().autoTrackOnFrameChange === true && prevFrame !== null && rt.frameNumber === prevFrame + 1) {
-        scheduleAutoTrackForFrame(store, rt.frameNumber, prevCloud);
-      } else {
-        const { positions } = getPositionsAndGround(rt);
-        if (positions) lastCloudArrayRef = positions;
-        recordTrackHistory(rt);
-      }
       return;
     }
-    recordTrackHistory(rt);
 
     const targetDeg = M.normalizeYawDeg(B.getSettings().newBoxYawDeg || 0);
     for (const st of rt.states || []) {
@@ -746,9 +529,6 @@
     lastQaTargetId = null;
     trackedJobKey = null;
     trackedFrameNum = null;
-    lastCloudArrayRef = null;
-    cancelPendingAutoTrack();
-    trackFrameHistory.clear();
     knownClientIDs.clear();
     orientingIds.clear();
     seedKnownCuboids(store);
@@ -760,9 +540,6 @@
     lastQaTargetId = null;
     trackedJobKey = null;
     trackedFrameNum = null;
-    lastCloudArrayRef = null;
-    cancelPendingAutoTrack();
-    trackFrameHistory.clear();
     knownClientIDs.clear();
     orientingIds.clear();
   }
@@ -773,7 +550,6 @@
     handleStoreChangeForAutoOrient,
     fitSelectedBox,
     alignSelectedYaw,
-    trackSnapSelectedBox,
     rotateSelectedYawByDeg,
     captureNewBoxYawFromSelected,
     applyNewBoxYawToSelected,
