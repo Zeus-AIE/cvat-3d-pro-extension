@@ -120,3 +120,14 @@
   Dùng nút **`◀` / `▶`** ở góc trên khung ảnh camera 2D (`Shift+Click` để chỉnh bước nhỏ `3°`) hoặc chỉnh **`FOV°` / `Pitch°`** ở tab **`2D`**. Để đạt độ chính xác tuyệt đối theo độ méo ống kính, hãy nạp file `calib.json` qua nút **`↑ calib.json`**.
 - **Đã cập nhật bản mới nhưng giao diện vẫn như cũ?**
   Vào `chrome://extensions`, nhấn nút **Reload (↻)** trên **CVAT 3D Pro** rồi tải lại tab CVAT (`F5`).
+
+---
+
+## 6. Góp ý & Báo lỗi
+
+Mọi ý kiến đóng góp, yêu cầu bổ sung tính năng hoặc báo lỗi trong quá trình sử dụng đều rất đáng quý để **CVAT 3D Pro** ngày càng hoàn thiện hơn:
+
+- 💡 **[Đề xuất tính năng / Góp ý cải tiến](https://github.com/Zeus-AIE/cvat-3d-pro-extension/issues/new?template=feature_request.md)** — Chia sẻ nhu cầu thực tế hoặc ý tưởng giúp tăng tốc gán nhãn 3D.
+- 🐞 **[Báo lỗi khi sử dụng](https://github.com/Zeus-AIE/cvat-3d-pro-extension/issues/new?template=bug_report.md)** — Gửi mô tả tình huống cùng ảnh chụp màn hình để được hỗ trợ xử lý nhanh.
+- 💬 **[Xem các góp ý & thảo luận hiện có](https://github.com/Zeus-AIE/cvat-3d-pro-extension/issues)** — Theo dõi tiến độ xử lý hoặc bình luận thêm ý kiến của bạn.
+
