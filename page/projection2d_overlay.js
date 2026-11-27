@@ -141,6 +141,13 @@
       const k = M.extractCameraKey(header.textContent, camsMap);
       if (k) return k;
     }
+    if (!isGallery) {
+      const fallbackHdr = findCardHeaderEl(target, null);
+      if (fallbackHdr && fallbackHdr !== header) {
+        const k = M.extractCameraKey(fallbackHdr.textContent, camsMap);
+        if (k) return k;
+      }
+    }
     for (const k of Object.keys(target)) {
       if (k.startsWith('__reactFiber$')) {
         let f = target[k];
@@ -242,6 +249,25 @@
     }
   }
 
+  function findCardHeaderEl(card, origCanvas) {
+    if (!card) return null;
+    const direct = card.querySelector('.cvat-context-image-header');
+    if (direct) return direct;
+    try {
+      const alt = card.querySelector('[class*="context-image"][class*="header"], .ant-card-head-wrapper, .ant-card-head');
+      if (alt) return alt;
+    } catch {
+      // ignore selector engines lacking attribute substring support in mock tests
+    }
+    const children = Array.isArray(card.children) ? card.children : Array.from(card.children || []);
+    for (const ch of children) {
+      if (!ch || ch === origCanvas) continue;
+      if (origCanvas && typeof ch.contains === 'function' && ch.contains(origCanvas)) continue;
+      if (M.extractCameraKey(ch.textContent)) return ch;
+    }
+    return null;
+  }
+
   function ensureOverlayForContextCanvas(origCanvas, wrapper, card, isGallery = false, camKey = '') {
     let overlay = wrapper.querySelector('canvas.cvat3dpro-proj2d-canvas');
     if (!overlay) {
@@ -310,7 +336,7 @@
     }
 
     if (!isGallery) {
-      const header = card.querySelector('.cvat-context-image-header');
+      const header = findCardHeaderEl(card, origCanvas);
       const hasHostProjOverlay = Boolean(
         card.querySelector('canvas.cvat-cuboid-projection-overlay')
         || card.querySelector('.cvat-context-image-proj-controls'),
@@ -508,6 +534,17 @@
       const cardKeys = nodeArr.map((card, idx) => (
         detectCamKeyForCard(card, exactCamsMap, isGallery) || `cam${String(idx + 1).padStart(2, '0')}`
       ));
+      const discoveredRig = new Set();
+      for (let i = 0; i < nodeArr.length; i++) {
+        const rk = discoverRigCameraKeys(nodeArr[i], exactCamsMap);
+        if (Array.isArray(rk)) {
+          for (const k of rk) {
+            if (k) discoveredRig.add(k);
+          }
+        }
+        if (cardKeys[i]) discoveredRig.add(cardKeys[i]);
+      }
+      const allRigKeys = Array.from(discoveredRig);
 
       nodeArr.forEach((card, idx) => {
         const origCanvas = findOrigContextCanvas(card);
@@ -522,19 +559,30 @@
         if (camCal) {
           usedExact = true;
         } else if (!exactCamsMap && mode !== 'off' && allowAuto360 && !hasHostProj) {
-          const rigKeys = nodeArr.length === 1 ? discoverRigCameraKeys(card, exactCamsMap) : null;
-          const totalCams = Math.max(nodeArr.length, rigKeys ? rigKeys.length : 0, Number(rt.relatedFiles) || 0);
-          const baseAz = M.inferAuto360AzimuthDeg(camKey, idx, totalCams, rigKeys && rigKeys.length > 1 ? rigKeys : cardKeys);
+          const totalCams = Math.max(nodeArr.length, allRigKeys.length, Number(rt.relatedFiles) || 0);
+          const rigList = allRigKeys.length > 1 ? allRigKeys : cardKeys;
+          const spec = M.inferAuto360CameraSpec(camKey, idx, totalCams, rigList, rt.frameFilename);
           const perCam = camOffsets[camKey] || {};
-          const finalAz = M.normalizeYawDeg(baseAz + (Number(settings.auto360YawOffsetDeg) || 0) + (Number(perCam.yaw) || 0));
-          const finalFov = Math.max(45, Math.min(145, (Number(settings.auto360FovDeg) || 90) + ((Number(perCam.fov) || 0) ? Number(perCam.fov) - 90 : 0)));
-          const finalPitch = (Number(settings.auto360PitchDeg) || 0) + (Number(perCam.pitch) || 0);
+          const globalYawOff = Number(settings.auto360YawOffsetDeg) || 0;
+          const finalAz = M.normalizeYawDeg(spec.azimuthDeg + globalYawOff + (Number(perCam.yaw) || 0));
+          const fovDelta = (Number(settings.auto360FovDeg) || 90) - 90;
+          const perCamFovDelta = Number(perCam.fov) ? Number(perCam.fov) - 90 : 0;
+          const finalFov = Math.max(35, Math.min(145, spec.fovDeg + fovDelta + perCamFovDelta));
+          const finalPitch = spec.pitchDeg + (Number(settings.auto360PitchDeg) || 0) + (Number(perCam.pitch) || 0);
           camCal = M.buildAuto360CameraCalib(
             origCanvas.width,
             origCanvas.height,
             finalAz,
             finalFov,
             finalPitch,
+            {
+              rollDeg: spec.rollDeg,
+              pos: spec.pos,
+              dist: spec.dist,
+              cxRatio: spec.cxRatio,
+              cyRatio: spec.cyRatio,
+              globalYawOffsetDeg: globalYawOff,
+            },
           );
           usedAuto360 = true;
         }
@@ -565,6 +613,7 @@
             showDistanceToEgo: host.hasDistance ? true : settings.showDistanceToEgo,
             highlightOutOfRangeM: settings.highlightOutOfRangeM,
             hoveredClientID,
+            displayWidth: rectW,
           },
         );
         hitsByCanvas.set(overlay, hits);

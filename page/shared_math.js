@@ -220,9 +220,10 @@
         let w = baseW;
         if (it > 0) {
           const err = rz - (pA * cx + pB * cy + pC);
-          if (err > 0.16) w *= 0.02;
+          if (err > 0.12) w *= 0.015;
+          else if (err > 0.06) w *= 0.25;
           else if (err < -0.22) w *= 0.05;
-          else if (Math.abs(err) > 0.08) w *= 0.4;
+          else if (err < -0.08) w *= 0.4;
         }
         sw += w;
         swx += w * cx;
@@ -243,9 +244,10 @@
         let w = baseW;
         if (it > 0) {
           const err = rz - (pA * cx + pB * cy + pC);
-          if (err > 0.16) w *= 0.02;
+          if (err > 0.12) w *= 0.015;
+          else if (err > 0.06) w *= 0.25;
           else if (err < -0.22) w *= 0.05;
-          else if (Math.abs(err) > 0.08) w *= 0.4;
+          else if (err < -0.08) w *= 0.4;
         }
         const dx = cx - mx;
         const dy = cy - my;
@@ -494,7 +496,7 @@
         const r2 = cx * cx + cy * cy;
         if (r2 >= 7.84 && r2 <= 324) {
           nearCellZs.push(zVal);
-          if (objCnt[idx] <= 1) nearOpenCellZs.push(zVal);
+          if (objCnt[idx] === 0 && (cellMax[idx] - lowRef) <= 0.22) nearOpenCellZs.push(zVal);
         }
       }
     }
@@ -516,7 +518,8 @@
         if (!hasCell[idx]) continue;
         const cx = minX + (gx + 0.5) * cellSize;
         const r2 = cx * cx + cy * cy;
-        if (r2 <= 484 && objCnt[idx] <= 1 && rawZ[idx] >= seedZ - 0.28 && rawZ[idx] <= seedZ + 0.22) {
+        const roughZ = roughPlane[0] * cx + roughPlane[1] * cy + roughPlane[2];
+        if (r2 <= 484 && objCnt[idx] === 0 && (cellMax[idx] - cellLow[idx]) <= 0.22 && rawZ[idx] >= roughZ - 0.24 && rawZ[idx] <= roughZ + 0.14) {
           nearRoadCells.push([cx, cy, rawZ[idx], 1.0 / (1.0 + 0.03 * Math.sqrt(r2))]);
         }
       }
@@ -549,7 +552,7 @@
         if (r2 > 256 || objCnt[idx] > 1) continue;
         const pZ = plane[0] * cx + plane[1] * cy + plane[2];
         const dzP = rawZ[idx] - pZ;
-        if (dzP >= -0.10 && dzP <= 0.08) {
+        if (dzP >= -0.10 && dzP <= 0.07) {
           ground[idx] = 1;
           queue.push(idx);
         }
@@ -592,7 +595,7 @@
       }
     }
 
-    // Stage 2: Smooth road+camber BFS (hugs crowned/sloped streets while blocking bumpers/cars/walls)
+    // Stage 2: Plane-detrended road+camber BFS (never steps OUT of obstacle cells; blocks curb climbs)
     const dirs8 = [
       [-1, 0], [1, 0], [0, -1], [0, 1],
       [-1, -1], [1, -1], [-1, 1], [1, 1],
@@ -600,9 +603,12 @@
     let head = 0;
     while (head < queue.length) {
       const cur = queue[head++];
+      if (objCnt[cur] >= 2) continue;
       const gx = cur % cols;
       const gy = (cur - gx) / cols;
-      const curZ = rawZ[cur];
+      const curCx = minX + (gx + 0.5) * cellSize;
+      const curCy = minY + (gy + 0.5) * cellSize;
+      const curRes = rawZ[cur] - (plane[0] * curCx + plane[1] * curCy + plane[2]);
       for (let d = 0; d < 8; d++) {
         const nx = gx + dirs8[d][0];
         const ny = gy + dirs8[d][1];
@@ -610,24 +616,25 @@
         const nIdx = ny * cols + nx;
         if (!hasCell[nIdx] || ground[nIdx]) continue;
         const stepDist = d < 4 ? cellSize : cellSize * 1.414;
-        const dz = rawZ[nIdx] - curZ;
-        const hasObj = objCnt[nIdx] >= 2;
-        const maxUp = hasObj ? (stepDist * 0.04 + 0.02) : (stepDist * 0.065 + 0.03);
-        const maxDn = hasObj ? -(stepDist * 0.045 + 0.025) : -(stepDist * 0.065 + 0.035);
-        if (dz > maxUp || dz < maxDn) continue;
         const cx = minX + (nx + 0.5) * cellSize;
         const cy = minY + (ny + 0.5) * cellSize;
         const pZ = plane[0] * cx + plane[1] * cy + plane[2];
-        const maxAbovePlane = hasObj ? 0.10 : 0.25;
-        const maxBelowPlane = hasObj ? 0.10 : 0.26;
-        if (rawZ[nIdx] <= pZ + maxAbovePlane && rawZ[nIdx] >= pZ - maxBelowPlane) {
+        const nRes = rawZ[nIdx] - pZ;
+        const dRes = nRes - curRes;
+        const hasObj = objCnt[nIdx] >= 2;
+        const maxUp = hasObj ? (stepDist * 0.03 + 0.018) : (stepDist * 0.055 + 0.025);
+        const maxDn = hasObj ? -(stepDist * 0.045 + 0.025) : -(stepDist * 0.075 + 0.035);
+        if (dRes > maxUp || dRes < maxDn) continue;
+        const maxAbovePlane = hasObj ? 0.06 : 0.18;
+        const maxBelowPlane = hasObj ? 0.12 : 0.65;
+        if (nRes <= maxAbovePlane && nRes >= -maxBelowPlane) {
           ground[nIdx] = 1;
-          queue.push(nIdx);
+          if (!hasObj) queue.push(nIdx);
         }
       }
     }
 
-    // Bridge gaps across parked cars & sparse rings using plane-detrended asymmetric residuals
+    // Bridge gaps across parked cars & sparse rings using clean open-road neighbors
     const bridgeR = Math.max(2, Math.min(4, Math.ceil(3.0 / cellSize)));
     for (let pass = 0; pass < 6; pass++) {
       let added = 0;
@@ -639,7 +646,7 @@
           const cx = minX + (gx + 0.5) * cellSize;
           const pZ = plane[0] * cx + plane[1] * cy + plane[2];
           const hasObj = objCnt[idx] >= 2;
-          if (rawZ[idx] > pZ + (hasObj ? 0.10 : 0.25) || rawZ[idx] < pZ - (hasObj ? 0.10 : 0.26)) continue;
+          if (rawZ[idx] > pZ + (hasObj ? 0.06 : 0.18) || rawZ[idx] < pZ - (hasObj ? 0.15 : 0.65)) continue;
           let sumRes = 0;
           let nbCnt = 0;
           for (let oy = -bridgeR; oy <= bridgeR; oy++) {
@@ -650,7 +657,7 @@
               const nx = gx + ox;
               if (nx < 0 || nx >= cols || (ox === 0 && oy === 0)) continue;
               const nIdx = ny * cols + nx;
-              if (ground[nIdx]) {
+              if (ground[nIdx] && objCnt[nIdx] < 2) {
                 const ncx = minX + (nx + 0.5) * cellSize;
                 sumRes += rawZ[nIdx] - (plane[0] * ncx + plane[1] * ncy + plane[2]);
                 nbCnt++;
@@ -659,8 +666,8 @@
           }
           if (nbCnt >= 2) {
             const diff = rawZ[idx] - (pZ + sumRes / nbCnt);
-            const upLim = hasObj ? 0.04 : 0.065;
-            const dnLim = hasObj ? -0.045 : -0.080;
+            const upLim = hasObj ? 0.032 : 0.055;
+            const dnLim = hasObj ? -0.045 : -0.085;
             if (diff <= upLim && diff >= dnLim) {
               ground[idx] = 1;
               added++;
@@ -679,7 +686,7 @@
         const idx = gy * cols + gx;
         if (!ground[idx]) continue;
         const cx = minX + (gx + 0.5) * cellSize;
-        const wObj = objCnt[idx] >= 2 ? 0.35 : 1.0;
+        const wObj = objCnt[idx] >= 2 ? 0.25 : 1.0;
         confirmedList.push([cx, cy, rawZ[idx], wObj / (1.0 + 0.025 * Math.hypot(cx, cy))]);
       }
     }
@@ -687,20 +694,167 @@
       plane = fitWeightedGroundPlane(confirmedList, plane, 3, 0.08);
     }
 
-    // Attach sparse distant road cells (r >= 22m only) whose lowest points match the confirmed road plane
+    // Stage 2.3: Recover spatially coherent perimeter open-road patches across medians/obstacles
+    const perimCand = new Uint8Array(numCells);
     for (let gy = 0; gy < rows; gy++) {
       const cy = minY + (gy + 0.5) * cellSize;
       for (let gx = 0; gx < cols; gx++) {
         const idx = gy * cols + gx;
-        if (!hasCell[idx] || ground[idx]) continue;
+        if (!hasCell[idx] || ground[idx] || objCnt[idx] > 0 || (cellMax[idx] - cellLow[idx]) > 0.18) continue;
         const cx = minX + (gx + 0.5) * cellSize;
-        if (cx * cx + cy * cy < 484) continue;
+        if (cx * cx + cy * cy < 196) continue;
         const pZ = plane[0] * cx + plane[1] * cy + plane[2];
         const diff = rawZ[idx] - pZ;
-        const upLim = objCnt[idx] >= 2 ? 0.05 : 0.10;
-        const dnLimFar = objCnt[idx] >= 2 ? -0.09 : -0.18;
-        if (diff <= upLim && diff >= dnLimFar) {
-          ground[idx] = 1;
+        if (diff >= -0.85 && diff <= 0.10) {
+          perimCand[idx] = 1;
+        }
+      }
+    }
+    const perimVisited = new Uint8Array(numCells);
+    const perimSearchR = Math.max(2, Math.min(3, Math.ceil(2.5 / cellSize)));
+    for (let gy0 = 0; gy0 < rows; gy0++) {
+      for (let gx0 = 0; gx0 < cols; gx0++) {
+        const sIdx = gy0 * cols + gx0;
+        if (!perimCand[sIdx] || perimVisited[sIdx]) continue;
+        const comp = [];
+        const q = [sIdx];
+        perimVisited[sIdx] = 1;
+        let qh = 0;
+        let minGX = gx0;
+        let maxGX = gx0;
+        let minGY = gy0;
+        let maxGY = gy0;
+        let maxR2 = 0;
+        while (qh < q.length) {
+          const u = q[qh++];
+          comp.push(u);
+          const ux = u % cols;
+          const uy = (u - ux) / cols;
+          if (ux < minGX) minGX = ux;
+          if (ux > maxGX) maxGX = ux;
+          if (uy < minGY) minGY = uy;
+          if (uy > maxGY) maxGY = uy;
+          const ucx = minX + (ux + 0.5) * cellSize;
+          const ucy = minY + (uy + 0.5) * cellSize;
+          const ur2 = ucx * ucx + ucy * ucy;
+          if (ur2 > maxR2) maxR2 = ur2;
+          const uz = rawZ[u];
+          for (let oy = -perimSearchR; oy <= perimSearchR; oy++) {
+            const vy = uy + oy;
+            if (vy < 0 || vy >= rows) continue;
+            for (let ox = -perimSearchR; ox <= perimSearchR; ox++) {
+              if (ox === 0 && oy === 0) continue;
+              const vx = ux + ox;
+              if (vx < 0 || vx >= cols) continue;
+              const v = vy * cols + vx;
+              if (!perimCand[v] || perimVisited[v]) continue;
+              const distM = Math.hypot(ox, oy) * cellSize;
+              if (Math.abs(rawZ[v] - uz) <= 0.065 * distM + 0.045) {
+                perimVisited[v] = 1;
+                q.push(v);
+              }
+            }
+          }
+        }
+        const spanM = Math.hypot(maxGX - minGX, maxGY - minGY) * cellSize;
+        if (!(comp.length >= 4 || (comp.length >= 2 && maxR2 >= 484 && spanM >= 1.5))) continue;
+
+        let enclosedByHigher = 0;
+        if (comp.length <= 5) {
+          for (let i = 0; i < comp.length; i++) {
+            const u = comp[i];
+            const ux = u % cols;
+            const uy = (u - ux) / cols;
+            const uz = rawZ[u];
+            let hiNb = 0;
+            for (let oy = -3; oy <= 3; oy++) {
+              const vy = uy + oy;
+              if (vy < 0 || vy >= rows) continue;
+              for (let ox = -3; ox <= 3; ox++) {
+                const vx = ux + ox;
+                if (vx < 0 || vx >= cols) continue;
+                const v = vy * cols + vx;
+                if (ground[v] && objCnt[v] === 0 && rawZ[v] > uz + 0.075) hiNb++;
+              }
+            }
+            if (hiNb >= 3) enclosedByHigher++;
+          }
+        }
+        if (enclosedByHigher * 2 >= comp.length) continue;
+
+        let higherThanNearbyRoad = 0;
+        let nearRoadChecked = 0;
+        for (let i = 0; i < comp.length; i++) {
+          const u = comp[i];
+          const ux = u % cols;
+          const uy = (u - ux) / cols;
+          const uz = rawZ[u];
+          let loNb = 0;
+          for (let oy = -3; oy <= 3; oy++) {
+            const vy = uy + oy;
+            if (vy < 0 || vy >= rows) continue;
+            for (let ox = -3; ox <= 3; ox++) {
+              const vx = ux + ox;
+              if (vx < 0 || vx >= cols) continue;
+              const v = vy * cols + vx;
+              if (ground[v] && objCnt[v] === 0) {
+                nearRoadChecked++;
+                if (uz > rawZ[v] + 0.08) loNb++;
+              }
+            }
+          }
+          if (loNb >= 2) higherThanNearbyRoad++;
+        }
+        if (nearRoadChecked > 0 && higherThanNearbyRoad * 3 >= comp.length) continue;
+
+        for (let i = 0; i < comp.length; i++) {
+          ground[comp[i]] = 1;
+        }
+      }
+    }
+
+    // Attach distant road/object-base cells (r >= 18m) matching recovered perimeter road or global plane
+    for (let pass = 0; pass < 2; pass++) {
+      for (let gy = 0; gy < rows; gy++) {
+        const cy = minY + (gy + 0.5) * cellSize;
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          if (!hasCell[idx] || ground[idx]) continue;
+          const cx = minX + (gx + 0.5) * cellSize;
+          if (cx * cx + cy * cy < 324) continue;
+          const pZ = plane[0] * cx + plane[1] * cy + plane[2];
+          const hasObj = objCnt[idx] >= 2;
+          let sumNb = 0;
+          let nbCnt = 0;
+          for (let oy = -3; oy <= 3; oy++) {
+            const ny = gy + oy;
+            if (ny < 0 || ny >= rows) continue;
+            for (let ox = -3; ox <= 3; ox++) {
+              if (ox === 0 && oy === 0) continue;
+              const nx = gx + ox;
+              if (nx < 0 || nx >= cols) continue;
+              const nIdx = ny * cols + nx;
+              if (ground[nIdx] && objCnt[nIdx] === 0) {
+                sumNb += rawZ[nIdx];
+                nbCnt++;
+              }
+            }
+          }
+          if (nbCnt >= 2) {
+            const dNb = rawZ[idx] - sumNb / nbCnt;
+            if (dNb <= (hasObj ? 0.04 : 0.06) && dNb >= (hasObj ? -0.09 : -0.12) && rawZ[idx] <= pZ + 0.12) {
+              ground[idx] = 1;
+              continue;
+            }
+          }
+          if (pass === 0 && cx * cx + cy * cy >= 484) {
+            const diff = rawZ[idx] - pZ;
+            const upLim = hasObj ? 0.04 : 0.08;
+            const dnLimFar = hasObj ? -0.09 : -0.18;
+            if (diff <= upLim && diff >= dnLimFar) {
+              ground[idx] = 1;
+            }
+          }
         }
       }
     }
@@ -792,7 +946,7 @@
               ring.sort((a, b) => a - b);
               const lowRef = ring[Math.floor(ring.length * 0.35)];
               const medRef = ring[Math.floor(ring.length * 0.50)];
-              const ringLim = hasObj ? 0.045 : 0.080;
+              const ringLim = hasObj ? 0.042 : 0.075;
               const dipRingLim = hasObj ? 0.042 : 0.070;
               if (r0 - lowRef > ringLim || medRef - r0 > dipRingLim) {
                 rejected = true;
@@ -808,20 +962,20 @@
       }
     }
 
-    // Stage 3: Confirmed open-road cells stay ZERO-blur locked; diffuse plane-detrended residuals across holes
+    // Stage 3: Confirmed cells stay locked; diffuse plane-detrended residuals across holes with positive decay
     let resGrid = new Float32Array(numCells);
     let filled = new Uint8Array(numCells);
     const distGrid = new Uint8Array(numCells);
     distGrid.fill(255);
     for (let i = 0; i < numCells; i++) {
       if (ground[i]) {
-        resGrid[i] = resArr[i];
+        resGrid[i] = (objCnt[i] >= 2 && resArr[i] > 0.015) ? 0.015 : resArr[i];
         filled[i] = 1;
         distGrid[i] = 0;
       }
     }
 
-    const fillPasses = Math.max(8, Math.ceil(12.0 / cellSize));
+    const fillPasses = Math.max(12, Math.ceil(18.0 / cellSize));
     for (let pass = 0; pass < fillPasses; pass++) {
       const nextRes = resGrid.slice();
       const nextF = filled.slice();
@@ -844,7 +998,8 @@
             }
           }
           if (sumW > 0) {
-            nextRes[idx] = sumWR / sumW;
+            const avgR = sumWR / sumW;
+            nextRes[idx] = avgR > 0 ? avgR * 0.80 : avgR * 0.96;
             nextF[idx] = 1;
             distGrid[idx] = pass + 1;
             changed = true;
@@ -896,7 +1051,7 @@
           gridZ[idx] = pZ;
         } else {
           const estZ = pZ + resGrid[idx];
-          gridZ[idx] = Math.max(clampLow, Math.min(clampHigh, Math.max(pZ - 0.65, Math.min(pZ + 0.45, estZ))));
+          gridZ[idx] = Math.max(clampLow, Math.min(clampHigh, Math.max(pZ - 0.95, Math.min(pZ + 0.16, estZ))));
         }
       }
     }
@@ -1908,69 +2063,156 @@
     return named ? named[1] : null;
   }
 
-  function inferAuto360AzimuthDeg(camKey, cardIndex = 0, totalCards = 1, allCamKeys = null) {
-    const key = String(camKey || '').toLowerCase();
-    if (/front[_ -]?left|(^|[_ -])fl($|[_ -])/.test(key)) return 55;
-    if (/front[_ -]?right|(^|[_ -])fr($|[_ -])/.test(key)) return -55;
-    if (/(back|rear)[_ -]?left|(^|[_ -])(bl|rl)($|[_ -])/.test(key)) return 125;
-    if (/(back|rear)[_ -]?right|(^|[_ -])(br|rr)($|[_ -])/.test(key)) return -125;
-    if (/front|(^|[_ -])cam[_ -]?f($|[_ -])/.test(key)) return 0;
-    if (/back|rear|(^|[_ -])cam[_ -]?b($|[_ -])/.test(key)) return 180;
-    if (/left|(^|[_ -])cam[_ -]?l($|[_ -])/.test(key)) return 90;
-    if (/right|(^|[_ -])cam[_ -]?r($|[_ -])/.test(key)) return -90;
+  const VF_7CAM_PRESET = {
+    cam01: { az: -90.00, pitch: 0.48, roll: -0.55, fov: 90.07, cxRatio: 935.0 / 1920, cyRatio: 519.1 / 1020, pos: [-0.14, -0.37, -0.30], dist: [-0.3121, 0.1024, 0.0003, -0.0004, -0.0158] },
+    cam03: { az: -89.40, pitch: 1.13, roll: -0.88, fov: 52.70, cxRatio: 959.5 / 1920, cyRatio: 509.5 / 1020, pos: [0.04, -0.41, -0.31], dist: [-0.5812, 0.4390, 0.0076, 0.0003, 0.0] },
+    cam05: { az: 43.18, pitch: 0.38, roll: -0.66, fov: 90.23, cxRatio: 942.1 / 1920, cyRatio: 535.0 / 1020, pos: [0.93, -1.25, -0.99], dist: [-0.3223, 0.1121, 0.0001, -0.0006, -0.0184] },
+    cam06: { az: -31.70, pitch: 0.35, roll: 0.21, fov: 89.99, cxRatio: 931.0 / 1920, cyRatio: 527.6 / 1020, pos: [0.83, 1.64, -0.78], dist: [-0.3410, 0.1383, -0.0004, 0.0002, -0.0284] },
+    cam07: { az: -148.21, pitch: 2.01, roll: 1.47, fov: 90.08, cxRatio: 945.1 / 1920, cyRatio: 541.2 / 1020, pos: [-0.83, 1.66, -0.77], dist: [-0.3242, 0.1146, 0.0003, -0.0003, -0.0195] },
+    cam08: { az: 142.17, pitch: 0.50, roll: 0.27, fov: 89.92, cxRatio: 933.0 / 1920, cyRatio: 538.5 / 1020, pos: [-0.94, -1.25, -0.99], dist: [-0.3346, 0.1279, 0.0002, 0.0003, -0.0239] },
+    cam09: { az: 90.97, pitch: 2.51, roll: 0.15, fov: 90.16, cxRatio: 957.8 / 1920, cyRatio: 565.3 / 1020, pos: [0.00, 0.77, -0.23], dist: [-0.3152, 0.1068, 0.0, 0.0001, -0.0174] },
+  };
 
-    let n = Math.max(1, Number(totalCards) || 1);
-    let idx = Math.max(0, Number(cardIndex) || 0);
+  function isVf7CamRig(camKey, totalCards = 1, allCamKeys = null, frameFilename = '') {
+    const key = String(camKey || '').trim().toLowerCase();
+    if (!key || !VF_7CAM_PRESET[key]) return false;
     const uniqueKeys = Array.isArray(allCamKeys)
-      ? Array.from(new Set(allCamKeys.map((k) => String(k || '').toLowerCase()).filter(Boolean)))
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+      ? Array.from(new Set(allCamKeys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)))
       : [];
-    if (uniqueKeys.length > 1 && key) {
-      const found = uniqueKeys.indexOf(key);
-      if (found >= 0) {
-        idx = found;
-        n = Math.max(n, uniqueKeys.length);
-      }
-    } else if (n > 1 && key) {
-      const numMatch = key.match(/(?:cam(?:era)?|image)[_-]?0*(\d+)/) || key.match(/(\d+)$/);
-      if (numMatch) {
-        const parsedIdx = Number(numMatch[1]);
-        if (Number.isFinite(parsedIdx) && parsedIdx >= 1) {
-          idx = (parsedIdx - 1) % n;
-        }
-      }
+    if (uniqueKeys.includes('cam02') || uniqueKeys.includes('cam04')) return false;
+    if (uniqueKeys.includes('cam01') && uniqueKeys.includes('cam03')) return true;
+    if (
+      uniqueKeys.length >= 2 &&
+      uniqueKeys.every((k) => Boolean(VF_7CAM_PRESET[k])) &&
+      uniqueKeys.some((k) => k !== 'cam01')
+    ) {
+      return true;
     }
-    return normalizeYawDeg(-idx * (360 / n));
+    if (Number(totalCards) === 7) return true;
+    if (/s\d{2}f\d{2}/i.test(String(frameFilename || ''))) return true;
+    return false;
   }
 
-  function buildAuto360CameraCalib(width, height, azimuthDeg = 0, fovDeg = 90, pitchDeg = 0) {
+  function inferAuto360CameraSpec(camKey, cardIndex = 0, totalCards = 1, allCamKeys = null, frameFilename = '') {
+    const key = String(camKey || '').trim().toLowerCase();
+    if (isVf7CamRig(key, totalCards, allCamKeys, frameFilename)) {
+      const p = VF_7CAM_PRESET[key];
+      return {
+        azimuthDeg: p.az,
+        fovDeg: p.fov,
+        pitchDeg: p.pitch,
+        rollDeg: p.roll,
+        cxRatio: p.cxRatio,
+        cyRatio: p.cyRatio,
+        pos: p.pos,
+        dist: p.dist,
+        rigPreset: 'vf7',
+      };
+    }
+
+    let azDeg;
+    if (/front[_ -]?left|(^|[_ -])fl($|[_ -])/.test(key)) azDeg = 55;
+    else if (/front[_ -]?right|(^|[_ -])fr($|[_ -])/.test(key)) azDeg = -55;
+    else if (/(back|rear)[_ -]?left|(^|[_ -])(bl|rl)($|[_ -])/.test(key)) azDeg = 125;
+    else if (/(back|rear)[_ -]?right|(^|[_ -])(br|rr)($|[_ -])/.test(key)) azDeg = -125;
+    else if (/front|(^|[_ -])cam[_ -]?f($|[_ -])/.test(key)) azDeg = 0;
+    else if (/back|rear|(^|[_ -])cam[_ -]?b($|[_ -])/.test(key)) azDeg = 180;
+    else if (/left|(^|[_ -])cam[_ -]?l($|[_ -])/.test(key)) azDeg = 90;
+    else if (/right|(^|[_ -])cam[_ -]?r($|[_ -])/.test(key)) azDeg = -90;
+    else {
+      let n = Math.max(1, Number(totalCards) || 1);
+      let idx = Math.max(0, Number(cardIndex) || 0);
+      const uniqueKeys = Array.isArray(allCamKeys)
+        ? Array.from(new Set(allCamKeys.map((k) => String(k || '').toLowerCase()).filter(Boolean)))
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+        : [];
+      if (uniqueKeys.length > 1 && key) {
+        const found = uniqueKeys.indexOf(key);
+        if (found >= 0) {
+          idx = found;
+          n = Math.max(n, uniqueKeys.length);
+        }
+      } else if (n > 1 && key) {
+        const numMatch = key.match(/(?:cam(?:era)?|image)[_-]?0*(\d+)/) || key.match(/(\d+)$/);
+        if (numMatch) {
+          const parsedIdx = Number(numMatch[1]);
+          if (Number.isFinite(parsedIdx) && parsedIdx >= 1) {
+            idx = (parsedIdx - 1) % n;
+          }
+        }
+      }
+      azDeg = normalizeYawDeg(-idx * (360 / n));
+    }
+
+    return {
+      azimuthDeg: azDeg,
+      fovDeg: 90,
+      pitchDeg: 0,
+      rollDeg: 0,
+      cxRatio: 0.5,
+      cyRatio: 0.5,
+      pos: [0, 0, 0],
+      dist: [0, 0, 0, 0, 0],
+      rigPreset: 'generic',
+    };
+  }
+
+  function inferAuto360AzimuthDeg(camKey, cardIndex = 0, totalCards = 1, allCamKeys = null, frameFilename = '') {
+    return inferAuto360CameraSpec(camKey, cardIndex, totalCards, allCamKeys, frameFilename).azimuthDeg;
+  }
+
+  function buildAuto360CameraCalib(width, height, azimuthDeg = 0, fovDeg = 90, pitchDeg = 0, opts = null) {
     const w = Math.max(1, Number(width) || 1920);
     const h = Math.max(1, Number(height) || 1020);
     const fov = Math.max(35, Math.min(150, Number(fovDeg) || 90));
     const az = ((Number(azimuthDeg) || 0) * Math.PI) / 180;
     const pitch = (Math.max(-45, Math.min(45, Number(pitchDeg) || 0)) * Math.PI) / 180;
+    const roll = (Math.max(-45, Math.min(45, Number(opts && opts.rollDeg) || 0)) * Math.PI) / 180;
     const ca = Math.cos(az);
     const sa = Math.sin(az);
     const cp = Math.cos(pitch);
     const sp = Math.sin(pitch);
-    const rx = [sa, -ca, 0];
-    const dy = [sp * ca, sp * sa, -cp];
+    const cr = Math.cos(roll);
+    const sr = Math.sin(roll);
+    const hr = [sa, -ca, 0];
+    const hd = [sp * ca, sp * sa, -cp];
     const fz = [cp * ca, cp * sa, sp];
+    const rx = [cr * hr[0] + sr * hd[0], cr * hr[1] + sr * hd[1], cr * hr[2] + sr * hd[2]];
+    const dy = [-sr * hr[0] + cr * hd[0], -sr * hr[1] + cr * hd[1], -sr * hr[2] + cr * hd[2]];
+
+    const rawPos = (opts && Array.isArray(opts.pos) && opts.pos.length >= 3) ? opts.pos : [0, 0, 0];
+    const gy = ((Number(opts && opts.globalYawOffsetDeg) || 0) * Math.PI) / 180;
+    const cgy = Math.cos(gy);
+    const sgy = Math.sin(gy);
+    const rPos = [
+      cgy * (Number(rawPos[0]) || 0) - sgy * (Number(rawPos[1]) || 0),
+      sgy * (Number(rawPos[0]) || 0) + cgy * (Number(rawPos[1]) || 0),
+      Number(rawPos[2]) || 0,
+    ];
+    const tx = -(rx[0] * rPos[0] + rx[1] * rPos[1] + rx[2] * rPos[2]);
+    const ty = -(dy[0] * rPos[0] + dy[1] * rPos[1] + dy[2] * rPos[2]);
+    const tz = -(fz[0] * rPos[0] + fz[1] * rPos[1] + fz[2] * rPos[2]);
+
     const T = [
-      [rx[0], rx[1], rx[2], 0],
-      [dy[0], dy[1], dy[2], 0],
-      [fz[0], fz[1], fz[2], 0],
+      [rx[0], rx[1], rx[2], tx],
+      [dy[0], dy[1], dy[2], ty],
+      [fz[0], fz[1], fz[2], tz],
       [0, 0, 0, 1],
     ];
     const fx = (w * 0.5) / Math.tan((fov * Math.PI) / 360);
+    const cxRatio = (opts && Number.isFinite(Number(opts.cxRatio))) ? Number(opts.cxRatio) : 0.5;
+    const cyRatio = (opts && Number.isFinite(Number(opts.cyRatio))) ? Number(opts.cyRatio) : 0.5;
     const K = [
-      [fx, 0, w * 0.5],
-      [0, fx, h * 0.5],
+      [fx, 0, w * cxRatio],
+      [0, fx, h * cyRatio],
       [0, 0, 1],
     ];
-    const D = [0, 0, 0, 0, 0];
+    const rawDist = (opts && Array.isArray(opts.dist)) ? opts.dist : [0, 0, 0, 0, 0];
+    const D = [...rawDist, 0, 0, 0, 0, 0].slice(0, 5).map((v) => Number(v) || 0);
     const size = [w, h];
-    return { K, T, D, size, r2max: computeDefaultR2Max(K, size), isAuto360: true };
+    const hasDist = D.some((v) => Math.abs(v) > 1e-12);
+    const r2max = hasDist ? computeMaxRadius2(D) : computeDefaultR2Max(K, size);
+    return { K, T, D, size, r2max, isAuto360: true };
   }
 
   function worldToCamPoint(pt, T) {
@@ -2005,14 +2247,32 @@
   }
 
   function projectEdgePolylines(pA, pB, cam, scaleX, scaleY) {
+    let a = pA;
+    let b = pB;
+    const za = a[2];
+    const zb = b[2];
+    if (za < MIN_DEPTH_M && zb < MIN_DEPTH_M) return [];
+    if (za < MIN_DEPTH_M || zb < MIN_DEPTH_M) {
+      const dz = zb - za;
+      if (Math.abs(dz) < 1e-9) return [];
+      const t = (MIN_DEPTH_M - za) / dz;
+      const mid = [
+        a[0] + t * (b[0] - a[0]),
+        a[1] + t * (b[1] - a[1]),
+        MIN_DEPTH_M,
+      ];
+      if (za < MIN_DEPTH_M) a = mid;
+      else b = mid;
+    }
+
     const pieces = [];
     let line = [];
     for (let s = 0; s <= EDGE_STEPS; s++) {
       const f = s / EDGE_STEPS;
       const pt = [
-        pA[0] + f * (pB[0] - pA[0]),
-        pA[1] + f * (pB[1] - pA[1]),
-        pA[2] + f * (pB[2] - pA[2]),
+        a[0] + f * (b[0] - a[0]),
+        a[1] + f * (b[1] - a[1]),
+        a[2] + f * (b[2] - a[2]),
       ];
       const uv = projectCamPoint(pt, cam, scaleX, scaleY);
       if (uv === null) {
@@ -2098,9 +2358,6 @@
       const camFrontCenter = worldToCamPoint([cx + R[0][0] * hl, cy + R[1][0] * hl, cz + R[2][0] * hl], cam.T);
       const camTip = worldToCamPoint([cx + R[0][0] * (hl + tipLen), cy + R[1][0] * (hl + tipLen), cz + R[2][0] * (hl + tipLen)], cam.T);
 
-      const margin = 0.5;
-      let seen = false;
-      let inside = false;
       let minX = Infinity;
       let minY = Infinity;
       let maxX = -Infinity;
@@ -2108,23 +2365,18 @@
       for (const [i, j] of BOX_EDGES) {
         const pieces = projectEdgePolylines(camCorners[i], camCorners[j], cam, scaleX, scaleY);
         for (const poly of pieces) {
-          for (let k = 0; k < poly.length; k++) {
-            const [u, v] = poly[k];
-            if (u >= -margin * canvasWidth && u <= (1 + margin) * canvasWidth && v >= -margin * canvasHeight && v <= (1 + margin) * canvasHeight) seen = true;
-            if (u >= 0 && u < canvasWidth && v >= 0 && v < canvasHeight) inside = true;
-            if (k > 0) {
-              const seg = clipSegment2D(poly[k - 1][0], poly[k - 1][1], u, v, canvasWidth, canvasHeight);
-              if (seg) {
-                minX = Math.min(minX, seg[0], seg[2]);
-                minY = Math.min(minY, seg[1], seg[3]);
-                maxX = Math.max(maxX, seg[0], seg[2]);
-                maxY = Math.max(maxY, seg[1], seg[3]);
-              }
+          for (let k = 1; k < poly.length; k++) {
+            const seg = clipSegment2D(poly[k - 1][0], poly[k - 1][1], poly[k][0], poly[k][1], canvasWidth, canvasHeight);
+            if (seg) {
+              minX = Math.min(minX, seg[0], seg[2]);
+              minY = Math.min(minY, seg[1], seg[3]);
+              maxX = Math.max(maxX, seg[0], seg[2]);
+              maxY = Math.max(maxY, seg[1], seg[3]);
             }
           }
         }
       }
-      if (!seen || !inside || !Number.isFinite(minX)) continue;
+      if (!Number.isFinite(minX)) continue;
       if ((maxX - minX) < 6 || (maxY - minY) < 6) continue;
 
       const centerCam = worldToCamPoint([cx, cy, cz], cam.T);
@@ -2150,7 +2402,10 @@
     });
 
     const hitBoxes = [];
-    const lwBase = compact ? 1.5 : 2.0;
+    const displayW = Number(options.displayWidth) || 0;
+    const uiScale = displayW > 0 ? Math.max(1.0, Math.min(3.5, canvasWidth / Math.max(240, displayW))) : 1.0;
+    const lwBase = (compact ? 1.5 : 2.0) * uiScale;
+    const fontScale = Math.min(2.6, uiScale);
 
     ctx.save();
     for (const p of prepared) {
@@ -2205,13 +2460,13 @@
           ctx.stroke();
         };
 
-        if (highlight) drawEdges('#ffffff', lwBase + 2.2);
-        drawEdges(baseColor, highlight ? lwBase + 0.6 : lwBase);
+        if (highlight) drawEdges('#ffffff', lwBase + 2.2 * uiScale);
+        drawEdges(baseColor, highlight ? lwBase + 0.6 * uiScale : lwBase);
 
         const headingPieces = projectEdgePolylines(p.camFrontCenter, p.camTip, cam, scaleX, scaleY);
         if (headingPieces.length > 0) {
           ctx.strokeStyle = '#ff4d4f';
-          ctx.lineWidth = highlight ? lwBase + 1.2 : lwBase + 0.5;
+          ctx.lineWidth = highlight ? lwBase + 1.2 * uiScale : lwBase + 0.5 * uiScale;
           ctx.beginPath();
           for (const poly of headingPieces) {
             ctx.moveTo(poly[0][0], poly[0][1]);
@@ -2223,20 +2478,20 @@
 
       if (mode === '2d' || mode === '3d+2d') {
         ctx.save();
-        if (mode === '3d+2d') ctx.setLineDash([6, 4]);
+        if (mode === '3d+2d') ctx.setLineDash([6 * uiScale, 4 * uiScale]);
         if (highlight) {
           ctx.strokeStyle = isHovered ? '#22d3ee' : '#ffffff';
-          ctx.lineWidth = mode === '2d' ? lwBase + 1.8 : lwBase + 1.2;
+          ctx.lineWidth = mode === '2d' ? lwBase + 1.8 * uiScale : lwBase + 1.2 * uiScale;
           ctx.strokeRect(p.minX, p.minY, p.maxX - p.minX, p.maxY - p.minY);
         }
         ctx.strokeStyle = isHovered ? '#22d3ee' : (highlight ? '#faad14' : baseColor);
-        ctx.lineWidth = mode === '2d' ? (highlight ? lwBase + 0.6 : lwBase) : (highlight ? 1.8 : 1.2);
+        ctx.lineWidth = mode === '2d' ? (highlight ? lwBase + 0.6 * uiScale : lwBase) : (highlight ? 1.8 * uiScale : 1.2 * uiScale);
         ctx.strokeRect(p.minX, p.minY, p.maxX - p.minX, p.maxY - p.minY);
         ctx.restore();
       } else if (isHovered) {
         ctx.save();
         ctx.strokeStyle = '#22d3ee';
-        ctx.lineWidth = lwBase + 2.0;
+        ctx.lineWidth = lwBase + 2.0 * uiScale;
         ctx.strokeRect(p.minX, p.minY, p.maxX - p.minX, p.maxY - p.minY);
         ctx.restore();
       }
@@ -2251,9 +2506,10 @@
           : '';
         const text = `${item.label}${idPart}${distPart}${occPart}${dimPart}`;
 
-        ctx.font = compact ? '600 11px sans-serif' : '600 13px sans-serif';
-        const padX = compact ? 4 : 6;
-        const boxH = compact ? 16 : 20;
+        const fontPx = Math.round((compact ? 11 : 13) * fontScale);
+        ctx.font = `600 ${fontPx}px sans-serif`;
+        const padX = Math.round((compact ? 4 : 6) * fontScale);
+        const boxH = Math.round((compact ? 16 : 20) * fontScale);
         const tw = ctx.measureText(text).width;
         const bx = Math.max(2, Math.min(canvasWidth - tw - padX * 2 - 2, p.minX));
         const by = Math.max(2, p.minY >= boxH + 4 ? p.minY - boxH - 2 : p.minY + 2);
@@ -2261,10 +2517,10 @@
         ctx.fillStyle = highlight ? 'rgba(20, 20, 20, 0.88)' : 'rgba(15, 20, 28, 0.78)';
         ctx.fillRect(bx, by, tw + padX * 2, boxH);
         ctx.fillStyle = outOfRange ? '#ff4d4f' : (highlight ? '#faad14' : baseColor);
-        ctx.fillRect(bx, by, 3, boxH);
+        ctx.fillRect(bx, by, Math.max(3, Math.round(3 * fontScale)), boxH);
         ctx.fillStyle = outOfRange ? '#ffb3b3' : '#ffffff';
         ctx.textBaseline = 'middle';
-        ctx.fillText(text, bx + padX + 2, by + boxH * 0.5);
+        ctx.fillText(text, bx + padX + Math.round(2 * fontScale), by + boxH * 0.5);
       }
 
       if (item.clientID !== null) {
@@ -4228,6 +4484,7 @@
     normalizeCamerasDict,
     parseRawCalibJson,
     extractCameraKey,
+    inferAuto360CameraSpec,
     inferAuto360AzimuthDeg,
     buildAuto360CameraCalib,
     worldToCamPoint,

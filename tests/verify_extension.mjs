@@ -2945,6 +2945,288 @@ runTest('ground_surface_rejects_under_road_multipath_craters', () => {
   assert.strictEqual(craterCount, 0, `Expected 0 ground craters > 4cm, found ${craterCount}`);
 });
 
+runTest('vf7_auto360_rig_direction_fov_clipping_and_header_fallback', () => {
+  // 1. VF 7-cam rig detection vs generic rings
+  const specCam01 = M.inferAuto360CameraSpec('cam01', 0, 2, ['cam01', 'cam03'], 'pointcloud/s05f05.pcd');
+  const specCam03 = M.inferAuto360CameraSpec('cam03', 1, 2, ['cam01', 'cam03'], 'pointcloud/s05f05.pcd');
+  assert.strictEqual(specCam01.rigPreset, 'vf7');
+  assert.strictEqual(specCam03.rigPreset, 'vf7');
+  assert.ok(Math.abs(specCam01.azimuthDeg - (-90)) < 0.5 && Math.abs(specCam01.fovDeg - 90.07) < 0.2);
+  assert.ok(Math.abs(specCam03.azimuthDeg - (-89.4)) < 0.5 && Math.abs(specCam03.fovDeg - 52.7) < 0.2);
+
+  // Generic 4-cam and 6-cam sequential rigs must NOT trigger VF preset
+  const gen4 = M.inferAuto360CameraSpec('cam01', 0, 4, ['cam01', 'cam02', 'cam03', 'cam04'], 'f001.pcd');
+  const gen6 = M.inferAuto360CameraSpec('cam03', 2, 6, ['cam01', 'cam02', 'cam03', 'cam04', 'cam05', 'cam06'], 'f001.pcd');
+  assert.strictEqual(gen4.rigPreset, 'generic');
+  assert.strictEqual(gen6.rigPreset, 'generic');
+
+  // 2. VF cam01 & cam03 point along -Y forward: ahead sedan projects centered, side car is excluded
+  const cal1 = M.buildAuto360CameraCalib(1920, 1020, specCam01.azimuthDeg, specCam01.fovDeg, specCam01.pitchDeg, {
+    rollDeg: specCam01.rollDeg, pos: specCam01.pos, dist: specCam01.dist, cxRatio: specCam01.cxRatio, cyRatio: specCam01.cyRatio,
+  });
+  const cal3 = M.buildAuto360CameraCalib(1920, 1020, specCam03.azimuthDeg, specCam03.fovDeg, specCam03.pitchDeg, {
+    rollDeg: specCam03.rollDeg, pos: specCam03.pos, dist: specCam03.dist, cxRatio: specCam03.cxRatio, cyRatio: specCam03.cyRatio,
+  });
+  const aheadPt = [-0.5, -18.7, -0.8];
+  const p1Ahead = M.projectCamPoint(M.worldToCamPoint(aheadPt, cal1.T), cal1, 1, 1);
+  const p3Ahead = M.projectCamPoint(M.worldToCamPoint(aheadPt, cal3.T), cal3, 1, 1);
+  assert.ok(p1Ahead && Math.abs(p1Ahead[0] - 960) < 120 && Math.abs(p1Ahead[1] - 540) < 120, `cam01 ahead proj=${p1Ahead}`);
+  assert.ok(p3Ahead && Math.abs(p3Ahead[0] - 1020) < 150 && Math.abs(p3Ahead[1] - 580) < 150, `cam03 ahead proj=${p3Ahead}`);
+
+  const sidePt = [9.2, -2.1, -0.8];
+  const p1Side = M.projectCamPoint(M.worldToCamPoint(sidePt, cal1.T), cal1, 1, 1);
+  const p3Side = M.projectCamPoint(M.worldToCamPoint(sidePt, cal3.T), cal3, 1, 1);
+  assert.ok(!p1Side || p1Side[0] < 0 || p1Side[0] > 1920, `Side car must fall outside cam01 FOV, got ${p1Side}`);
+  assert.ok(!p3Side || p3Side[0] < 0 || p3Side[0] > 1920, `Side car must fall outside cam03 tele FOV, got ${p3Side}`);
+
+  // 3. Global yaw offset rotates camera aim and mount offset consistently
+  const calYawRot = M.buildAuto360CameraCalib(1920, 1020, M.normalizeYawDeg(specCam01.azimuthDeg + 90), specCam01.fovDeg, specCam01.pitchDeg, {
+    rollDeg: specCam01.rollDeg, pos: specCam01.pos, dist: specCam01.dist, cxRatio: specCam01.cxRatio, cyRatio: specCam01.cyRatio, globalYawOffsetDeg: 90,
+  });
+  const pPlusX = M.projectCamPoint(M.worldToCamPoint([18.7, -0.5, -0.8], calYawRot.T), calYawRot, 1, 1);
+  assert.ok(pPlusX && Math.abs(pPlusX[0] - 960) < 140 && Math.abs(pPlusX[1] - 540) < 140, `+90 yaw offset must aim cam01 along +X`);
+
+  // 4. Analytic near-plane edge clipping + displayWidth stroke scaling
+  const clippedEdge = M.projectEdgePolylines([0, 0, -0.5], [0, 0, 5.0], M.buildAuto360CameraCalib(1920, 1020, 0, 90, 0), 1, 1);
+  assert.ok(clippedEdge.length === 1 && clippedEdge[0].length >= 2, 'Edge crossing zc=MIN_DEPTH_M must clip cleanly into visible polyline');
+
+  const drawLogs = [];
+  const fakeCtx = {
+    save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+    stroke() { drawLogs.push(['stroke', this.lineWidth]); },
+    fill() {},
+    setLineDash(d) { drawLogs.push(['dash', ...d]); },
+    strokeRect() { drawLogs.push(['strokeRect', this.lineWidth]); },
+    fillRect() {},
+    fillText() {},
+    measureText(t) { return { width: t.length * 7 }; },
+  };
+  M.drawProjectedCuboidsOnCanvas(
+    fakeCtx, 1920, 1020, cal1,
+    [{ clientID: 7, label: 'Car', color: '#ff4d4f', points: [-0.5, -18.7, -0.8, 0, 0, -Math.PI / 2, 4.4, 1.9, 1.5], occluded: false, isActive: false, isLive: false }],
+    '3d+2d', true, { displayWidth: 340 },
+  );
+  const maxStrokeW = Math.max(...drawLogs.filter((d) => d[0] === 'stroke').map((d) => d[1]));
+  assert.ok(maxStrokeW >= 4.0, `Expected crisp upscaled strokeWidth on 340px card, got ${maxStrokeW}`);
+
+  // 5. projection2d_overlay.js multi-card rig discovery & custom card header fallback
+  const makeEl = (tag) => {
+    const classSet = new Set();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      get className() { return Array.from(classSet).join(' '); },
+      set className(v) {
+        classSet.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+      },
+      textContent: '',
+      children: [],
+      parentElement: null,
+      offsetParent: null,
+      offsetLeft: 0, offsetTop: 0, offsetWidth: 0, offsetHeight: 0,
+      width: 0, height: 0,
+      dataset: {}, style: {}, _attrs: {}, _ctxCalls: [],
+      _rect: { left: 100, top: 80, width: 350, height: 186 },
+      classList: {
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classSet.has(c)) classSet.delete(c);
+            else classSet.add(c);
+          } else if (force) classSet.add(c);
+          else classSet.delete(c);
+        },
+        contains(c) { return classSet.has(c); },
+      },
+      contains(node) {
+        if (node === el) return true;
+        return el.children.some((c) => c.contains(node));
+      },
+      setAttribute(k, v) { this._attrs[k] = String(v); },
+      addEventListener() {}, removeEventListener() {},
+      closest(sel) {
+        const parts = sel.split(',').map((s) => s.trim().replace(/^\./, ''));
+        let cur = el;
+        while (cur) {
+          if (parts.some((p) => (cur.className || '').split(/\s+/).includes(p))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      appendChild(ch) { ch.parentElement = el; el.children.push(ch); return ch; },
+      append(...args) { args.forEach((a) => el.appendChild(a)); },
+      remove() {
+        if (el.parentElement) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+          el.parentElement = null;
+        }
+      },
+      getBoundingClientRect() { return el._rect; },
+      getContext() {
+        return {
+          clearRect() {}, save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+          stroke() { el._ctxCalls.push(['stroke', this.lineWidth]); },
+          fill() {}, setLineDash() {}, strokeRect() {}, fillRect() {}, fillText() {},
+          measureText(t) { return { width: t.length * 7 }; },
+        };
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const matchSel = (node, s) => s.split(',').some((part) => {
+          const t = part.trim();
+          const cls = (node.className || '').split(/\s+/);
+          if (t === '.cvat-context-image-header') return cls.includes('cvat-context-image-header');
+          if (t === '.cvat-context-image-wrapper') return cls.includes('cvat-context-image-wrapper');
+          if (t === 'canvas.cvat3dpro-proj2d-canvas') return node.tagName === 'CANVAS' && cls.includes('cvat3dpro-proj2d-canvas');
+          if (t === '.cvat3dpro-proj-controls') return cls.includes('cvat3dpro-proj-controls');
+          if (t === '.cvat3dpro-proj-btn') return cls.includes('cvat3dpro-proj-btn');
+          if (t === '.cvat3dpro-proj-toggle') return cls.includes('cvat3dpro-proj-toggle');
+          if (t === 'canvas.cvat-cuboid-projection-overlay' || t === 'canvas.cvat-cuboid-projection-overlay, .cvat-context-image-proj-controls') {
+            return (node.tagName === 'CANVAS' && cls.includes('cvat-cuboid-projection-overlay')) || cls.includes('cvat-context-image-proj-controls');
+          }
+          if (t.includes(':not(.cvat3dpro-proj2d-canvas)')) {
+            return node.tagName === 'CANVAS' && !cls.includes('cvat3dpro-proj2d-canvas') && !cls.includes('cvat-cuboid-projection-overlay');
+          }
+          return false;
+        });
+        const walk = (node) => {
+          for (const ch of node.children) {
+            if (matchSel(ch, sel)) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return res;
+      },
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  const card1 = makeEl('div'); card1.className = 'cvat-context-image-wrapper';
+  const hdr1 = makeEl('div'); hdr1.className = 'custom-card-title'; hdr1.textContent = 'cam01';
+  const can1 = makeEl('canvas'); can1.width = 1920; can1.height = 1020;
+  card1.append(hdr1, can1);
+  const card3 = makeEl('div'); card3.className = 'cvat-context-image-wrapper';
+  const hdr3 = makeEl('div'); hdr3.className = 'custom-card-title'; hdr3.textContent = 'cam03';
+  const can3 = makeEl('canvas'); can3.width = 1920; can3.height = 1020;
+  card3.append(hdr3, can3);
+  body.append(card1, card3);
+
+  const liveSettings = M.sanitizeSettings({ auto360Fallback: true });
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {}, addEventListener: () => {}, removeEventListener: () => {}, requestAnimationFrame: () => 1,
+    document: {
+      body, addEventListener: () => {}, removeEventListener: () => {},
+      createElement: (t) => makeEl(t),
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      storageGet: async () => ({}), storageSet: async () => true, fetchLocalHttp: async () => ({ ok: false }),
+      get3DRuntime: () => ({ frameFilename: 'pointcloud/s05f05.pcd', relatedFiles: 7, activatedStateID: 1, canvasInstance: {} }),
+      getSettings: () => liveSettings,
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [
+        { clientID: 1, label: 'Car', color: '#ff4d4f', points: [-0.5, -18.7, -0.8, 0, 0, -Math.PI / 2, 4.4, 1.9, 1.5], occluded: false, isActive: true, isLive: false },
+      ],
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), sb);
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true);
+  assert.deepStrictEqual(Array.from(sb.__CVAT3DPRO_PROJ2D__.getActiveCameraKeys()), ['cam01', 'cam03']);
+  assert.ok(hdr1.querySelector('.cvat3dpro-proj-controls'), 'Header fallback must mount controls onto custom card header for cam01');
+  assert.ok(hdr3.querySelector('.cvat3dpro-proj-controls'), 'Header fallback must mount controls onto custom card header for cam03');
+  const ov1 = card1.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  const ov3 = card3.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  assert.ok(ov1 && ov1._ctxCalls.some((c) => c[0] === 'stroke'), 'cam01 must project ahead car along -Y');
+  assert.ok(ov3 && ov3._ctxCalls.some((c) => c[0] === 'stroke'), 'cam03 must project ahead car along -Y');
+});
+
+runTest('ground_surface_perimeter_past_obstacles_and_medians', () => {
+  // Crowned road: ego carriageway z ~ -1.73, left-front across wide bush median (x=8..15) drops smoothly to z ~ -2.38 at (26.4, -19.3)
+  const trueZFn = (x, y) => {
+    const t = Math.max(0, Math.min(1, (x - 4) / 24));
+    return -1.73 - 0.004 * (-y) - 0.58 * t;
+  };
+  const pts = [];
+  for (let r = 3.0; r <= 38.0; r += 1.0) {
+    const steps = Math.max(48, Math.round((2 * Math.PI * r) / 0.45));
+    for (let i = 0; i < steps; i++) {
+      const th = (2 * Math.PI * i) / steps;
+      const x = r * Math.cos(th);
+      const y = r * Math.sin(th);
+      // Wide obstacle + median shadow zone blocking direct BFS along left-front (x in 7..17)
+      if (x >= 7.0 && x <= 17.0 && y <= -2.0 && y >= -30.0) continue;
+      // Sparse outer gap around pedestrian standing at (26.4, -19.3)
+      if (Math.hypot(x - 26.4, y + 19.3) <= 1.2) continue;
+      pts.push(x, y, trueZFn(x, y));
+    }
+  }
+  // Raised median / curb strip (+18 cm above local road) + tall bushes at x = 8..13
+  for (let x = 8.0; x <= 13.0; x += 0.6) {
+    for (let y = -28.0; y <= -4.0; y += 0.8) {
+      pts.push(x, y, trueZFn(x, y) + 0.18);
+      if (x >= 9.0 && x <= 12.0) pts.push(x, y, trueZFn(x, y) + 0.85);
+    }
+  }
+  // Parked cars along ego carriageway edge at (4, -10) and (4, -18)
+  for (const cyCar of [-10.0, -18.0]) {
+    for (let x = 3.0; x <= 5.0; x += 0.4) {
+      for (let y = cyCar - 2.0; y <= cyCar + 2.0; y += 0.5) {
+        pts.push(x, y, trueZFn(x, y) + 0.25);
+        pts.push(x, y, trueZFn(x, y) + 1.05);
+      }
+    }
+  }
+  // Pedestrian cluster at (26.4, -19.3), feet at trueZFn(26.4, -19.3)
+  const pedRoadZ = trueZFn(26.4, -19.3);
+  for (let pz = 0.05; pz <= 1.65; pz += 0.18) {
+    pts.push(26.4, -19.3, pedRoadZ + pz);
+    pts.push(26.55, -19.25, pedRoadZ + pz);
+  }
+
+  const surf = M.buildGroundSurfaceModel(new Float32Array(pts));
+  assert.strictEqual(surf.ok, true);
+  const estPedZ = M.sampleGroundSurfaceZ(surf, 26.4, -19.3);
+  assert.ok(
+    Math.abs(estPedZ - pedRoadZ) < 0.06,
+    `Perimeter ground past median & cars must match road (<6cm): trueZ=${pedRoadZ.toFixed(3)} estZ=${estPedZ.toFixed(3)} err=${((estPedZ - pedRoadZ) * 100).toFixed(1)}cm`,
+  );
+
+  // Verify zero false sunken alert on a pedestrian standing on that road
+  const pedBox = [26.4, -19.3, pedRoadZ + 0.85, 0, 0, 0, 0.7, 0.7, 1.7];
+  const pen = M.computeCuboidGroundPenetration(pedBox, surf, surf.seedZ, 0, 0.03);
+  assert.strictEqual(pen.isSunken, false, `Pedestrian on perimeter road must NOT trigger false sink: maxSunkM=${pen.maxSunkM}`);
+
+  // Optional real s05f05.bin regression verification
+  const realS05Path = process.env.CVAT3DPRO_SAMPLE_S05F05 || '';
+  if (realS05Path && fs.existsSync(realS05Path)) {
+    const buf = fs.readFileSync(realS05Path);
+    const floats = new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4);
+    const rn = Math.floor(floats.length / 4);
+    const rPos = new Float32Array(rn * 3);
+    for (let i = 0; i < rn; i++) {
+      rPos[i * 3] = floats[i * 4];
+      rPos[i * 3 + 1] = floats[i * 4 + 1];
+      rPos[i * 3 + 2] = floats[i * 4 + 2];
+    }
+    const rSurf = M.buildGroundSurfaceModel(rPos);
+    assert.strictEqual(rSurf.ok, true);
+    const rEstPedZ = M.sampleGroundSurfaceZ(rSurf, 26.4, -19.3);
+    const errCm = Math.abs(rEstPedZ - (-2.408)) * 100;
+    assert.ok(errCm < 6.0, `Real s05f05 ground at r=32.6m (26.4,-19.3) expected ~ -2.408m (<6cm), got ${rEstPedZ.toFixed(3)}m (${errCm.toFixed(1)}cm)`);
+  }
+});
+
 await Promise.all(pendingTests);
 const passed = results.filter((r) => r.passed).length;
 const failed = results.filter((r) => !r.passed);
