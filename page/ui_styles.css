@@ -1157,3 +1157,99 @@ body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-sidebar .ant-select-sel
   color: #ffffff;
   border-color: #38bdf8;
 }
+
+@keyframes cvat3dproCamGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 2px #facc15, 0 0 16px rgba(250, 204, 21, 0.52);
+  }
+  50% {
+    box-shadow: 0 0 0 3px #fde047, 0 0 24px rgba(250, 204, 21, 0.78);
+  }
+}
+
+.cvat-context-image-wrapper.cvat3dpro-cam-hit,
+.cvat-context-image-gallery-item.cvat3dpro-cam-hit {
+  position: relative;
+  border-radius: 6px;
+}
+
+.cvat-context-image-wrapper.cvat3dpro-cam-hit,
+.react-grid-item.cvat3dpro-cam-hit {
+  box-shadow: 0 0 0 2px #38bdf8, 0 0 14px rgba(56, 189, 248, 0.42);
+  transition: box-shadow 0.2s ease, opacity 0.2s ease;
+}
+
+.cvat-context-image-wrapper.cvat3dpro-cam-primary,
+.react-grid-item.cvat3dpro-cam-primary {
+  box-shadow: 0 0 0 2.5px #facc15, 0 0 20px rgba(250, 204, 21, 0.58);
+  animation: cvat3dproCamGlow 2.2s ease-in-out infinite;
+  z-index: 3 !important;
+}
+
+.cvat-context-image-wrapper.cvat3dpro-cam-primary > .cvat-context-image-header {
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.28), rgba(2, 132, 199, 0.22));
+  border-bottom: 1px solid rgba(250, 204, 21, 0.65);
+}
+
+.cvat-context-image-wrapper.cvat3dpro-cam-hit:not(.cvat3dpro-cam-primary) > .cvat-context-image-header {
+  border-bottom: 1px solid rgba(56, 189, 248, 0.55);
+}
+
+.cvat3dpro-cam-hit-badge {
+  position: absolute;
+  top: 36px;
+  left: 6px;
+  z-index: 6;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.72);
+  color: #7dd3fc;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.cvat3dpro-cam-hit-badge.is-primary {
+  border-color: #facc15;
+  color: #fde047;
+  background: rgba(24, 18, 4, 0.90);
+}
+
+.cvat-context-image-gallery-item .cvat3dpro-cam-hit-badge {
+  top: 6px;
+  left: auto;
+  right: 6px;
+}
+
+.cvat-context-image-gallery-item.cvat3dpro-cam-hit {
+  opacity: 1 !important;
+  box-shadow: 0 0 0 2px #38bdf8, 0 0 12px rgba(56, 189, 248, 0.45);
+}
+
+.cvat-context-image-gallery-item.cvat3dpro-cam-primary {
+  opacity: 1 !important;
+  box-shadow: 0 0 0 2.5px #facc15, 0 0 18px rgba(250, 204, 21, 0.62);
+}
+
+.cvat-context-image-gallery-items.cvat3dpro-gallery-reordered {
+  display: flex !important;
+  flex-wrap: wrap;
+}
+
+.cvat-context-image-gallery-items.cvat3dpro-gallery-reordered > .cvat-context-image-gallery-item {
+  float: none !important;
+}
+
+.cvat-context-image-gallery-items.cvat3dpro-gallery-reordered > .cvat-context-image-gallery-item.cvat3dpro-cam-hit {
+  order: -5;
+}
+
+.cvat-context-image-gallery-items.cvat3dpro-gallery-reordered > .cvat-context-image-gallery-item.cvat3dpro-cam-primary {
+  order: -10;
+}

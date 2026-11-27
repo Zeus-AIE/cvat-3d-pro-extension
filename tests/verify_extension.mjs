@@ -3227,6 +3227,257 @@ runTest('ground_surface_perimeter_past_obstacles_and_medians', () => {
   }
 });
 
+runTest('active_cuboid_camera_glow_and_bring_to_top', () => {
+  // 1. Settings sanitization for active camera glow & auto-focus
+  const sDef = M.sanitizeSettings({});
+  assert.strictEqual(sDef.highlightActiveCameraCard, true);
+  assert.strictEqual(sDef.autoFocusActiveCamera, true);
+  const sOff = M.sanitizeSettings({ highlightActiveCameraCard: false, autoFocusActiveCamera: false });
+  assert.strictEqual(sOff.highlightActiveCameraCard, false);
+  assert.strictEqual(sOff.autoFocusActiveCamera, false);
+
+  // 2. rankCamerasForCuboid ranks VF 7-cam rig accurately
+  const vfKeys = ['cam01', 'cam03', 'cam05', 'cam06', 'cam07', 'cam08', 'cam09'];
+  const vfCams = {};
+  vfKeys.forEach((ck, idx) => {
+    const spec = M.inferAuto360CameraSpec(ck, idx, 7, vfKeys, 'pointcloud/s05f05.pcd');
+    vfCams[ck] = M.buildAuto360CameraCalib(1920, 1020, spec.azimuthDeg, spec.fovDeg, spec.pitchDeg, {
+      rollDeg: spec.rollDeg, pos: spec.pos, dist: spec.dist, cxRatio: spec.cxRatio, cyRatio: spec.cyRatio,
+    });
+  });
+
+  const aheadRank = M.rankCamerasForCuboid({ points: [-0.5, -18.7, -0.8, 0, 0, -Math.PI / 2, 4.4, 1.9, 1.5] }, vfCams);
+  assert.ok(aheadRank.visibleKeys.includes('cam01') && aheadRank.visibleKeys.includes('cam03'), `Ahead car must appear in cam01/cam03: ${aheadRank.visibleKeys}`);
+  assert.ok(!aheadRank.visibleKeys.includes('cam09'), 'Ahead car must not appear in rear cam09');
+
+  const rearRank = M.rankCamerasForCuboid({ points: [0.2, 16.0, -0.8, 0, 0, Math.PI / 2, 4.4, 1.9, 1.5] }, vfCams);
+  assert.strictEqual(rearRank.bestCamKey, 'cam09', `Rear car best camera expected cam09, got ${rearRank.bestCamKey}`);
+
+  const frontLeftRank = M.rankCamerasForCuboid({ points: [12.0, -7.0, -0.8, 0, 0, -Math.PI / 2, 4.4, 1.9, 1.5] }, vfCams);
+  assert.strictEqual(frontLeftRank.bestCamKey, 'cam06', `Front-left car best camera expected cam06, got ${frontLeftRank.bestCamKey}`);
+
+  // 3. Glow, badge & React contextImageOffset bring-to-top promotion + gallery reorder
+  const makeEl = (tag) => {
+    const classSet = new Set();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      get className() { return Array.from(classSet).join(' '); },
+      set className(v) {
+        classSet.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+      },
+      textContent: '',
+      children: [],
+      parentElement: null,
+      offsetParent: null,
+      offsetLeft: 0, offsetTop: 0, offsetWidth: 0, offsetHeight: 0,
+      width: 0, height: 0,
+      dataset: {}, style: {}, _attrs: {},
+      _rect: { left: 100, top: 0, width: 350, height: 186 },
+      classList: {
+        add(...cs) { cs.forEach((c) => c && classSet.add(c)); },
+        remove(...cs) { cs.forEach((c) => classSet.delete(c)); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classSet.has(c)) classSet.delete(c);
+            else classSet.add(c);
+          } else if (force) classSet.add(c);
+          else classSet.delete(c);
+        },
+        contains(c) { return classSet.has(c); },
+      },
+      contains(node) {
+        if (node === el) return true;
+        return el.children.some((c) => c.contains(node));
+      },
+      setAttribute(k, v) { this._attrs[k] = String(v); },
+      addEventListener() {}, removeEventListener() {},
+      closest(sel) {
+        const parts = sel.split(',').map((s) => s.trim().replace(/^\./, ''));
+        let cur = el;
+        while (cur) {
+          if (parts.some((p) => (cur.className || '').split(/\s+/).includes(p))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      appendChild(ch) { ch.parentElement = el; el.children.push(ch); return ch; },
+      append(...args) { args.forEach((a) => el.appendChild(a)); },
+      remove() {
+        if (el.parentElement) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+          el.parentElement = null;
+        }
+      },
+      getBoundingClientRect() { return el._rect; },
+      getContext() {
+        return {
+          clearRect() {}, save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+          stroke() {}, fill() {}, setLineDash() {}, strokeRect() {}, fillRect() {}, fillText() {},
+          measureText(t) { return { width: t.length * 7 }; },
+        };
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const matchSel = (node, s) => s.split(',').some((part) => {
+          const t = part.trim();
+          const cls = (node.className || '').split(/\s+/);
+          if (t === '.cvat-context-image-header') return cls.includes('cvat-context-image-header');
+          if (t === '.cvat-context-image-wrapper') return cls.includes('cvat-context-image-wrapper');
+          if (t === '.react-grid-item') return cls.includes('react-grid-item');
+          if (t === '.cvat-context-image-gallery-items') return cls.includes('cvat-context-image-gallery-items');
+          if (t === '.cvat-context-image-gallery-item') return cls.includes('cvat-context-image-gallery-item');
+          if (t === '.cvat-context-image-gallery-item-name') return cls.includes('cvat-context-image-gallery-item-name');
+          if (t === 'canvas.cvat3dpro-proj2d-canvas') return node.tagName === 'CANVAS' && cls.includes('cvat3dpro-proj2d-canvas');
+          if (t === '.cvat3dpro-cam-hit') return cls.includes('cvat3dpro-cam-hit');
+          if (t === '.cvat3dpro-cam-primary') return cls.includes('cvat3dpro-cam-primary');
+          if (t === '.cvat3dpro-cam-hit-badge') return cls.includes('cvat3dpro-cam-hit-badge');
+          if (t === '.cvat3dpro-gallery-reordered') return cls.includes('cvat3dpro-gallery-reordered');
+          if (t === '.cvat3dpro-proj-controls') return cls.includes('cvat3dpro-proj-controls');
+          if (t === '.cvat3dpro-proj-btn') return cls.includes('cvat3dpro-proj-btn');
+          if (t === '.cvat3dpro-proj-toggle') return cls.includes('cvat3dpro-proj-toggle');
+          if (t === 'canvas.cvat-cuboid-projection-overlay' || t === 'canvas.cvat-cuboid-projection-overlay, .cvat-context-image-proj-controls') {
+            return (node.tagName === 'CANVAS' && cls.includes('cvat-cuboid-projection-overlay')) || cls.includes('cvat-context-image-proj-controls');
+          }
+          if (t.includes(':not(.cvat3dpro-proj2d-canvas)')) {
+            return node.tagName === 'CANVAS' && !cls.includes('cvat3dpro-proj2d-canvas') && !cls.includes('cvat-cuboid-projection-overlay');
+          }
+          return false;
+        });
+        const walk = (node) => {
+          for (const ch of node.children) {
+            if (matchSel(ch, sel)) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return res;
+      },
+    };
+    return el;
+  };
+
+  const contextImageData = {};
+  vfKeys.forEach((ck) => { contextImageData[`${ck}.jpg`] = { width: 1920, height: 1020 }; });
+  const sortedRigNames = Object.keys(contextImageData).sort();
+
+  const wireCardReact = (hdr, origCanvas, initialOffset) => {
+    const offsetHook = {
+      memoizedState: initialOffset,
+      queue: {
+        dispatch(nextOff) {
+          offsetHook.memoizedState = nextOff;
+          hdr.textContent = sortedRigNames[nextOff];
+        },
+      },
+      next: null,
+    };
+    const dataHook = { memoizedState: contextImageData, next: offsetHook };
+    return { memoizedState: dataHook, return: null };
+  };
+
+  const body = makeEl('body');
+  const rgl1 = makeEl('div'); rgl1.className = 'react-grid-item';
+  const cardTop = makeEl('div'); cardTop.className = 'cvat-context-image-wrapper';
+  cardTop._rect = { left: 1000, top: 80, width: 350, height: 186 };
+  const hdrTop = makeEl('div'); hdrTop.className = 'cvat-context-image-header'; hdrTop.textContent = 'cam01.jpg';
+  const canTop = makeEl('canvas'); canTop.width = 1920; canTop.height = 1020;
+  cardTop.append(hdrTop, canTop);
+  cardTop.__reactFiber$mock = wireCardReact(hdrTop, canTop, 0);
+  rgl1.appendChild(cardTop);
+
+  const rgl2 = makeEl('div'); rgl2.className = 'react-grid-item';
+  const cardBot = makeEl('div'); cardBot.className = 'cvat-context-image-wrapper';
+  cardBot._rect = { left: 1000, top: 290, width: 350, height: 186 };
+  const hdrBot = makeEl('div'); hdrBot.className = 'cvat-context-image-header'; hdrBot.textContent = 'cam05.jpg';
+  const canBot = makeEl('canvas'); canBot.width = 1920; canBot.height = 1020;
+  cardBot.append(hdrBot, canBot);
+  cardBot.__reactFiber$mock = wireCardReact(hdrBot, canBot, 2); // sortedRigNames[2] === 'cam05.jpg'
+  rgl2.appendChild(cardBot);
+
+  const galleryWrap = makeEl('div'); galleryWrap.className = 'cvat-context-image-gallery-items';
+  const galCam01 = makeEl('div'); galCam01.className = 'cvat-context-image-gallery-item';
+  const gn1 = makeEl('span'); gn1.className = 'cvat-context-image-gallery-item-name'; gn1.textContent = 'cam01.jpg';
+  const gc1 = makeEl('canvas'); gc1.width = 1920; gc1.height = 1020;
+  galCam01.append(gn1, gc1);
+  const galCam05 = makeEl('div'); galCam05.className = 'cvat-context-image-gallery-item';
+  const gn5 = makeEl('span'); gn5.className = 'cvat-context-image-gallery-item-name'; gn5.textContent = 'cam05.jpg';
+  const gc5 = makeEl('canvas'); gc5.width = 1920; gc5.height = 1020;
+  galCam05.append(gn5, gc5);
+  galleryWrap.append(galCam01, galCam05);
+
+  body.append(rgl1, rgl2, galleryWrap);
+
+  let activeID = 11;
+  const mockCuboids = [
+    // Cuboid #11 at rear-left (only seen in cam05)
+    { clientID: 11, label: 'Car', color: '#ff4d4f', points: [10.0, 10.5, -0.8, 0, 0, 0, 4.4, 1.9, 1.5], occluded: false },
+    // Cuboid #22 straight behind (only seen in cam09)
+    { clientID: 22, label: 'Car', color: '#38bdf8', points: [0.2, 16.0, -0.8, 0, 0, 0, 4.4, 1.9, 1.5], occluded: false },
+  ];
+
+  const liveSettings = M.sanitizeSettings({ auto360Fallback: true, highlightActiveCameraCard: true, autoFocusActiveCamera: true });
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {}, addEventListener: () => {}, removeEventListener: () => {}, requestAnimationFrame: () => 1,
+    document: {
+      body, addEventListener: () => {}, removeEventListener: () => {},
+      createElement: (t) => makeEl(t),
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      storageGet: async () => ({}), storageSet: async () => true, fetchLocalHttp: async () => ({ ok: false }),
+      get3DRuntime: () => ({ frameFilename: 'pointcloud/s05f05.pcd', relatedFiles: 7, activatedStateID: activeID, canvasInstance: {} }),
+      getSettings: () => liveSettings,
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => mockCuboids.map((c) => ({ ...c, isActive: c.clientID === activeID, isLive: false })),
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), sb);
+
+  // Selecting #11 (rear-left -> cam05) swaps top slot (cam01 <-> cam05) cleanly
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.strictEqual(hdrTop.textContent, 'cam05.jpg', 'cam05 must swap into the top camera slot when #11 is selected');
+  assert.strictEqual(hdrBot.textContent, 'cam01.jpg', 'Old top camera cam01 must swap into bottom slot');
+  // Next sync renders highlights on the swapped DOM
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.ok(cardTop.classList.contains('cvat3dpro-cam-primary'), 'Top card showing cam05 must glow primary');
+  assert.ok(rgl1.classList.contains('cvat3dpro-cam-primary'), 'RGL wrapper of primary card must carry glow class');
+  const badgeTop = cardTop.querySelector('.cvat3dpro-cam-hit-badge');
+  assert.ok(badgeTop && badgeTop.textContent.includes('#11'), `Primary badge must reference #11, got ${badgeTop && badgeTop.textContent}`);
+  assert.ok(!cardBot.classList.contains('cvat3dpro-cam-hit'), 'Non-visible cam01 card must not glow');
+  assert.ok(galleryWrap.classList.contains('cvat3dpro-gallery-reordered') && galCam05.classList.contains('cvat3dpro-cam-primary'), 'Gallery must reorder and highlight cam05');
+
+  // Selecting #22 (rear -> cam09, not currently in open cards) switches top slot directly to cam09
+  activeID = 22;
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.strictEqual(hdrTop.textContent, 'cam09.jpg', 'cam09 must be loaded into top slot when selected cuboid is behind ego');
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.ok(cardTop.classList.contains('cvat3dpro-cam-primary'));
+
+  // Deselecting clears all glows, badges & gallery reordering
+  activeID = null;
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.strictEqual(body.querySelectorAll('.cvat3dpro-cam-hit').length, 0);
+  assert.strictEqual(body.querySelectorAll('.cvat3dpro-cam-hit-badge').length, 0);
+  assert.strictEqual(galleryWrap.classList.contains('cvat3dpro-gallery-reordered'), false);
+
+  // Verify Tab 2D UI & CSS wiring
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
+  assert.ok(panelSrc.includes('highlightActiveCameraCard') && panelSrc.includes('autoFocusActiveCamera'));
+  assert.ok(cssSrc.includes('cvat3dpro-cam-primary') && cssSrc.includes('cvat3dpro-gallery-reordered') && cssSrc.includes('cvat3dproCamGlow'));
+});
+
 await Promise.all(pendingTests);
 const passed = results.filter((r) => r.passed).length;
 const failed = results.filter((r) => !r.passed);

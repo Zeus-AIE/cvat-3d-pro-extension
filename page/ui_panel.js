@@ -305,6 +305,14 @@
         root.appendChild(selRow);
       }
 
+      const focusRow = document.createElement('div');
+      focusRow.className = 'cvat3dpro-row';
+      focusRow.append(
+        makeChk('Phát sáng khung', 'highlightActiveCameraCard', 'Làm nổi bật viền & nhãn ở khung ảnh 360° có chứa cuboid đang chọn'),
+        makeChk('Đưa lên đầu', 'autoFocusActiveCamera', 'Tự chuyển hoặc hoán đổi khung ảnh 360° nhìn rõ cuboid nhất lên vị trí đầu tiên'),
+      );
+      root.appendChild(focusRow);
+
       const calRow = document.createElement('div');
       calRow.className = 'cvat3dpro-row';
       const calLeft = document.createElement('div');

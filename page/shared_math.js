@@ -46,6 +46,8 @@
     auto360YawOffsetDeg: 0,
     auto360PitchDeg: 0,
     auto360CamOffsets: {},
+    highlightActiveCameraCard: true,
+    autoFocusActiveCamera: true,
   };
 
   const BOX_EDGES = [
@@ -200,6 +202,8 @@
         }
         return out;
       })(),
+      highlightActiveCameraCard: typeof raw.highlightActiveCameraCard === 'boolean' ? raw.highlightActiveCameraCard : d.highlightActiveCameraCard,
+      autoFocusActiveCamera: typeof raw.autoFocusActiveCamera === 'boolean' ? raw.autoFocusActiveCamera : d.autoFocusActiveCamera,
     };
   }
 
@@ -2565,6 +2569,99 @@
     return bestID;
   }
 
+  function rankCamerasForCuboid(cuboid, camerasByKey) {
+    const empty = { bestCamKey: null, visibleKeys: [], ranked: [], byCam: {} };
+    if (!cuboid || !Array.isArray(cuboid.points) || cuboid.points.length < 9 || !camerasByKey || typeof camerasByKey !== 'object') {
+      return empty;
+    }
+    const [cx, cy, cz, rx, ry, rz, l, w, h] = cuboid.points;
+    if (!(l > 0 && w > 0 && h > 0)) return empty;
+
+    const R = eulerXYZMatrix(rx || 0, ry || 0, rz || 0);
+    const hl = l * 0.5;
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const localCorners = [
+      [hl, -hw, -hh], [hl, hw, -hh], [-hl, hw, -hh], [-hl, -hw, -hh],
+      [hl, -hw, hh], [hl, hw, hh], [-hl, hw, hh], [-hl, -hw, hh],
+    ];
+    const worldCorners = localCorners.map(([lx, ly, lz]) => [
+      cx + R[0][0] * lx + R[0][1] * ly + R[0][2] * lz,
+      cy + R[1][0] * lx + R[1][1] * ly + R[1][2] * lz,
+      cz + R[2][0] * lx + R[2][1] * ly + R[2][2] * lz,
+    ]);
+
+    const ranked = [];
+    const byCam = {};
+    for (const [camKey, cam] of Object.entries(camerasByKey)) {
+      if (!cam || !cam.T || !cam.K) continue;
+      const width = Math.max(1, (cam.size && cam.size[0]) || 1920);
+      const height = Math.max(1, (cam.size && cam.size[1]) || 1020);
+      const camCorners = worldCorners.map((pt) => worldToCamPoint(pt, cam.T));
+      if (Math.max(...camCorners.map((c) => c[2])) < MIN_DEPTH_M) continue;
+
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const [i, j] of BOX_EDGES) {
+        const pieces = projectEdgePolylines(camCorners[i], camCorners[j], cam, 1, 1);
+        for (const poly of pieces) {
+          for (let k = 1; k < poly.length; k++) {
+            const seg = clipSegment2D(poly[k - 1][0], poly[k - 1][1], poly[k][0], poly[k][1], width, height);
+            if (seg) {
+              minX = Math.min(minX, seg[0], seg[2]);
+              minY = Math.min(minY, seg[1], seg[3]);
+              maxX = Math.max(maxX, seg[0], seg[2]);
+              maxY = Math.max(maxY, seg[1], seg[3]);
+            }
+          }
+        }
+      }
+      if (!Number.isFinite(minX) || (maxX - minX) < 6 || (maxY - minY) < 6) continue;
+
+      let inCorners = 0;
+      for (const cc of camCorners) {
+        const uv = projectCamPoint(cc, cam, 1, 1);
+        if (uv && uv[0] >= 0 && uv[0] <= width && uv[1] >= 0 && uv[1] <= height) {
+          inCorners++;
+        }
+      }
+      const completeness = inCorners / 8;
+      const areaRatio = ((maxX - minX) * (maxY - minY)) / (width * height);
+      const centerU = (minX + maxX) * 0.5 / width;
+      const centerV = (minY + maxY) * 0.5 / height;
+      const centerDist = Math.hypot(centerU - 0.5, centerV - 0.5);
+      const score = completeness * 1.5
+        + Math.max(0, 1.0 - centerDist * 1.2) * 1.2
+        + Math.min(0.6, Math.sqrt(Math.max(0, areaRatio)) * 1.4);
+
+      const entry = {
+        camKey,
+        score,
+        completeness,
+        centerDist,
+        areaRatio,
+        bbox: [minX, minY, maxX, maxY],
+      };
+      ranked.push(entry);
+      byCam[camKey] = entry;
+    }
+
+    ranked.sort((a, b) => (
+      (b.score - a.score)
+      || (a.centerDist - b.centerDist)
+      || a.camKey.localeCompare(b.camKey, undefined, { numeric: true })
+    ));
+
+    return {
+      bestCamKey: ranked.length ? ranked[0].camKey : null,
+      visibleKeys: ranked.map((r) => r.camKey),
+      ranked,
+      byCam,
+    };
+  }
+
   // ---- Local Box Nudge / 180 Flip Math ----
 
   function rotateLocalDeltaXYZ(rx, ry, rz, lx, ly, lz) {
@@ -4493,6 +4590,7 @@
     clipSegment2D,
     drawProjectedCuboidsOnCanvas,
     hitTestProjectedBoxes,
+    rankCamerasForCuboid,
     rotateLocalDeltaXYZ,
     flipYaw180,
     normalizeYawDeg,
