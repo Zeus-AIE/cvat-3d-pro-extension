@@ -421,12 +421,21 @@ runTest('point_brightness_tiers_and_single_pass_highlights', () => {
 });
 
 runTest('ui_redesign_dock_clean_front_header_and_single_pass_gpu_fx', () => {
-  // 1. CSS rules guard Appearance scroll & reduce-motion
+  // 1. CSS rules guard Appearance scroll, dock non-overlap/wrap, & reduce-motion
   const css = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
   assert.ok(css.includes('.cvat-objects-appearance-collapse .ant-collapse-content-box'));
   assert.ok(css.includes('overflow-y: auto'));
   assert.ok(css.includes('.cvat3dpro-dock'));
+  assert.ok(/\.cvat3dpro-dock\s*\{[\s\S]*?top:\s*40px;/.test(css), 'Dock clears top host toolbar');
+  assert.ok(/\.cvat3dpro-dock\s*\{[\s\S]*?flex-wrap:\s*wrap;/.test(css), 'Dock wraps cleanly on narrow widths');
+  assert.ok(/\.cvat3dpro-dock\s*\{[\s\S]*?max-width:\s*calc\(100%\s*-\s*16px\);/.test(css), 'Dock stays inside viewport');
+  assert.ok(/\.cvat3dpro-dock\s*\{[\s\S]*?overflow:\s*hidden;/.test(css), 'Dock never spills buttons outside pill');
   assert.ok(css.includes('@media (prefers-reduced-motion: reduce)'));
+
+  // 1b. ui_panel.js clears .cvat-grid-layout-common-setups and anchors toast dynamically below dock
+  const dockPanelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  assert.ok(dockPanelSrc.includes('.cvat-grid-layout-common-setups'), 'Checks host top-center toolbar rect');
+  assert.ok(dockPanelSrc.includes('toastEl.style.top ='), 'Anchors toast dynamically below dock');
 
   // 2. keyboard_nudge.js keeps Front header uncrowded
   const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');

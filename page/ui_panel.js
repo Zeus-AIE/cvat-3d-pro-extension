@@ -963,6 +963,7 @@
     });
 
     if (dockCollapsed) {
+      dock.className = 'cvat3dpro-dock is-collapsed';
       const expBtn = document.createElement('button');
       expBtn.type = 'button';
       expBtn.className = 'cvat3dpro-dock-toggle';
@@ -1083,6 +1084,24 @@
     return dock;
   }
 
+  function computeDockTopOffset(perspEl) {
+    const defaultTop = 40;
+    if (!perspEl || typeof perspEl.getBoundingClientRect !== 'function') return defaultTop;
+    const perspRect = perspEl.getBoundingClientRect();
+    if (!perspRect || perspRect.width <= 0 || perspRect.height <= 0) return defaultTop;
+    const scope = (typeof perspEl.closest === 'function' && perspEl.closest('.cvat-canvas3d-views'))
+      || perspEl.parentElement
+      || document;
+    const toolbar = scope.querySelector('.cvat-grid-layout-common-setups')
+      || document.querySelector('.cvat-grid-layout-common-setups');
+    if (!toolbar || typeof toolbar.getBoundingClientRect !== 'function') return defaultTop;
+    const toolbarRect = toolbar.getBoundingClientRect();
+    if (!toolbarRect || toolbarRect.height <= 0 || toolbarRect.width <= 0) return defaultTop;
+    const horizOverlap = toolbarRect.right > perspRect.left && toolbarRect.left < perspRect.right;
+    if (!horizOverlap) return defaultTop;
+    return Math.min(64, Math.max(defaultTop, Math.ceil(toolbarRect.bottom - perspRect.top) + 6));
+  }
+
   function syncDockToast(perspEl) {
     if (!perspEl) return;
     const smart = window.__CVAT3DPRO_SMART__;
@@ -1095,6 +1114,12 @@
       }
       toastEl.className = `cvat3dpro-dock-toast ${toast.kind}`;
       toastEl.textContent = toast.msg;
+      const dock = perspEl.querySelector('.cvat3dpro-dock');
+      if (dock && dock.offsetHeight > 0) {
+        toastEl.style.top = `${(dock.offsetTop || 40) + dock.offsetHeight + 6}px`;
+      } else {
+        toastEl.style.top = '';
+      }
       if (toastClearTimer) clearTimeout(toastClearTimer);
       toastClearTimer = setTimeout(() => syncDockToast(perspEl), 4200);
     } else if (toastEl) {
@@ -1116,6 +1141,7 @@
     } else {
       perspEl.appendChild(nextDock);
     }
+    nextDock.style.top = `${computeDockTopOffset(perspEl)}px`;
     syncDockToast(perspEl);
   }
 
