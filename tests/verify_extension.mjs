@@ -650,6 +650,15 @@ runTest('projection2d_overlay_never_shifts_cvat_context_images', async () => {
       scrollTop: 0,
       _rect: { left: 0, top: 0, width: 320, height: 180 },
       _attrs: {},
+      classList: {
+        contains: (c) => el.className.split(/\s+/).includes(c),
+        toggle: (cls, on) => {
+          const set = new Set(el.className.split(/\s+/).filter(Boolean));
+          if (on === undefined ? !set.has(cls) : on) set.add(cls);
+          else set.delete(cls);
+          el.className = Array.from(set).join(' ');
+        },
+      },
       setAttribute(k, v) { this._attrs[k] = String(v); },
       addEventListener() {},
       getBoundingClientRect() { return this._rect; },
@@ -665,6 +674,9 @@ runTest('projection2d_overlay_never_shifts_cvat_context_images', async () => {
         ch.parentElement = this;
         this.children.push(ch);
         return ch;
+      },
+      append(...args) {
+        args.forEach((ch) => this.appendChild(ch));
       },
       remove() {
         if (this.parentElement) {
@@ -845,11 +857,22 @@ runTest('projection2d_overlay_never_shifts_cvat_context_images', async () => {
   assert.strictEqual(ov.style.height, '180px');
   assert.strictEqual(header.querySelectorAll('.cvat3dpro-proj-btn').length, 0, 'Skip injecting duplicate proj btn when host projection overlay exists');
 
-  // Subcase C: CVAT Online host disables 2D projection & cleans up stale overlays with 0 bridge fetches
-  const staleBtn = makeEl('button');
-  staleBtn.className = 'cvat3dpro-proj-btn';
-  header.appendChild(staleBtn);
+  // Subcase C: CVAT Online enables 3D -> 2D (Auto 360°), skips duplicate controls when host has native overlay, & applies bridge backoff
   let onlineFetchCalls = 0;
+  let onlineFrameName = 's01f01.pcd';
+  const stockOnlineCard = makeEl('div');
+  stockOnlineCard.className = 'cvat-context-image-wrapper';
+  const stockOnlineHdr = makeEl('div');
+  stockOnlineHdr.className = 'cvat-context-image-header';
+  stockOnlineHdr.textContent = 'cam_front.jpg';
+  const stockOnlineCanvas = makeEl('canvas');
+  stockOnlineCanvas.width = 1920;
+  stockOnlineCanvas.height = 1020;
+  stockOnlineCanvas._rect = { left: 820, top: 320, width: 320, height: 180 };
+  stockOnlineCard.appendChild(stockOnlineHdr);
+  stockOnlineCard.appendChild(stockOnlineCanvas);
+  docBody.appendChild(stockOnlineCard);
+
   const onlineP2dSandbox = {
     window: null,
     localStorage: { getItem: () => '3d+2d', setItem: () => {} },
@@ -862,20 +885,26 @@ runTest('projection2d_overlay_never_shifts_cvat_context_images', async () => {
     __CVAT3DPRO_MATH__: M,
     __CVAT3DPRO_BRIDGE__: {
       ...p2dSandbox.__CVAT3DPRO_BRIDGE__,
+      storageGet: async () => ({ cvat3dpro_calib_store: null }),
+      get3DRuntime: () => ({ frameFilename: onlineFrameName, relatedFiles: 1, canvasInstance: {} }),
       isCvatOnlineHost: () => true,
-      fetchLocalHttp: async () => { onlineFetchCalls++; return { ok: false }; },
+      fetchLocalHttp: async () => { onlineFetchCalls++; return { ok: false, status: 0 }; },
     },
   };
   onlineP2dSandbox.window = onlineP2dSandbox;
   vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), onlineP2dSandbox);
   onlineP2dSandbox.__CVAT3DPRO_PROJ2D__.startProjection2D({});
-  onlineP2dSandbox.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
   await flushRaf();
-  assert.strictEqual(card.querySelectorAll('canvas.cvat3dpro-proj2d-canvas').length, 0, 'CVAT Online must remove 2D projection canvases');
-  assert.strictEqual(card.querySelectorAll('.cvat3dpro-proj-btn').length, 0, 'CVAT Online must remove 2D projection buttons');
-  assert.strictEqual(onlineFetchCalls, 0, 'CVAT Online must not poll local calib bridge');
+  assert.strictEqual(stockOnlineCard.querySelectorAll('canvas.cvat3dpro-proj2d-canvas').length, 1, 'CVAT Online renders Auto 360° 2D overlay on stock cards');
+  assert.strictEqual(stockOnlineHdr.querySelectorAll('.cvat3dpro-proj-btn').length, 1, 'CVAT Online attaches 2D header controls on stock cards');
+  assert.strictEqual(card.querySelectorAll('.cvat3dpro-proj-btn').length, 0, 'CVAT Online skips duplicate controls on cards with host projection');
+  assert.strictEqual(onlineFetchCalls, 1, 'Probes local bridge at most once before backoff');
+  onlineFrameName = 's01f02.pcd';
+  onlineP2dSandbox.__CVAT3DPRO_PROJ2D__.renderAllNow();
+  assert.strictEqual(onlineFetchCalls, 1, 'Backoff prevents redundant local bridge fetches across next frames');
+  stockOnlineCard.remove();
 
-  // Subcase D: isCvatOnlineHost helper distinguishes cvat.edufun.ai / app.cvat.ai vs localhost / LAN, and UI/main gate 2D tab
+  // Subcase D: isCvatOnlineHost distinguishes online vs localhost / LAN, while UI & main enable 2D & logger on all CVAT hosts
   const checkHost = (hostname) => {
     const sb = {
       window: null,
@@ -896,8 +925,9 @@ runTest('projection2d_overlay_never_shifts_cvat_context_images', async () => {
 
   const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
   const mainSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'main.js'), 'utf8');
-  assert.ok(panelSrc.includes('isCvatOnlineHost') && panelSrc.includes('hideProj2D'));
-  assert.ok(mainSrc.includes('isCvatOnlineHost') && mainSrc.includes('isProj2DEnabled'));
+  assert.ok(!panelSrc.includes('hideProj2D'), 'ui_panel.js must not hide Tab 2D on CVAT Online');
+  assert.ok(panelSrc.includes("sidebarTab === 'worklog'"), 'ui_panel.js exposes Tab Log');
+  assert.ok(mainSrc.includes('__CVAT3DPRO_LOGGER__') && mainSrc.includes('startActivityLogger'));
 });
 
 runTest('real_vinfast_calib_projection_and_hit_test', () => {
@@ -3485,6 +3515,2274 @@ runTest('active_cuboid_camera_glow_and_bring_to_top', () => {
   const cssSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
   assert.ok(panelSrc.includes('highlightActiveCameraCard') && panelSrc.includes('autoFocusActiveCamera'));
   assert.ok(cssSrc.includes('cvat3dpro-cam-primary') && cssSrc.includes('cvat3dpro-gallery-reordered') && cssSrc.includes('cvat3dproCamGlow'));
+});
+
+runTest('cvat_issues_wired_to_Q_and_dock_badge_counts', async () => {
+  const smartSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'smart_tools.js'), 'utf8');
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
+  assert.ok(cssSrc.includes('.cvat3dpro-qa-badge') && cssSrc.includes('overflow: visible'));
+
+  let curFrame = 0;
+  let focusedClientID = null;
+  let changedToFrame = null;
+  const openIssues = [
+    {
+      id: 101,
+      frame: 0,
+      resolved: false,
+      position: [10, -2, -0.9],
+      comments: [{ message: '[SelfCheck][ƯU TIÊN] s01f36 #1 | ID:#9555 | Cyclist — đáy cao hơn mặt đường 0.51 m (lơ lửng?) -> Hạ đáy' }],
+      async resolve() { this.resolved = true; },
+    },
+    {
+      id: 102,
+      frame: 0,
+      resolved: false,
+      position: [15, -5, -0.9],
+      comments: [{ message: '[SelfCheck][KIỂM MÉP] s01f36 #2 | ID:#9556 | Car — 37 điểm sát ngay ngoài mép' }],
+      async resolve() { this.resolved = true; },
+    },
+    {
+      id: 103,
+      frame: 3,
+      resolved: false,
+      position: [20, 0, -0.9],
+      comments: [{ message: '[SelfCheck][ƯU TIÊN] s02f38 #3 | ID:#9610 | Car — chìm' }],
+      async resolve() { this.resolved = true; },
+    },
+  ];
+  const cuboids = [
+    { clientID: 11, serverID: 9555, label: 'Cyclist', points: [10, -2, -0.8, 0, 0, 0, 1.7, 0.7, 1.8], isLive: false },
+    { clientID: 12, serverID: 9556, label: 'Car', points: [15, -5, -0.95, 0, 0, 0, 4.4, 1.9, 1.5], isLive: false },
+  ];
+  const groundPtsList = [-10, -10, -1.7, 10, 10, -1.7, 0, 0, -1.7];
+  for (let i = 0; i < 6; i++) {
+    groundPtsList.push(10 + i * 0.05, -2, -0.6 - i * 0.05);
+    groundPtsList.push(15 + i * 0.1, -5, -0.8 - i * 0.05);
+  }
+  const groundPts = new Float32Array(groundPtsList);
+
+  const makeMockEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      children: [],
+      dataset: {},
+      style: {},
+      textContent: '',
+      title: '',
+      attributes: {},
+      listeners: {},
+      classList: {
+        contains: (c) => el.className.split(/\s+/).includes(c),
+        add: (...cs) => {
+          const set = new Set(el.className.split(/\s+/).filter(Boolean));
+          cs.forEach((c) => set.add(c));
+          el.className = Array.from(set).join(' ');
+        },
+        remove: (...cs) => {
+          const rm = new Set(cs);
+          el.className = el.className.split(/\s+/).filter((c) => c && !rm.has(c)).join(' ');
+        },
+        toggle: (c, force) => {
+          const has = el.className.split(/\s+/).includes(c);
+          const next = force === undefined ? !has : Boolean(force);
+          if (next) el.classList.add(c);
+          else el.classList.remove(c);
+          return next;
+        },
+      },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+      append(...nodes) { for (const n of nodes) this.appendChild(n); },
+      appendChild(n) { this.children.push(n); return n; },
+      replaceWith() {},
+      remove() {},
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const match = (node) => {
+          if (sel === '.cvat3dpro-dock [data-role="qa-badge"]' || sel === '[data-role="qa-badge"]') {
+            return node.dataset && node.dataset.role === 'qa-badge';
+          }
+          if (sel === '.cvat3dpro-dock [data-role="qa-btn"]' || sel === '[data-role="qa-btn"]') {
+            return node.dataset && node.dataset.role === 'qa-btn';
+          }
+          if (sel === '.cvat3dpro-dock') return (node.className || '').includes('cvat3dpro-dock') && !(node.className || '').includes('toast');
+          return false;
+        };
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            if (match(ch)) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return res;
+      },
+    };
+    return el;
+  };
+
+  const body = makeMockEl('body');
+  const persp = makeMockEl('div');
+  persp.className = 'cvat-canvas3d-perspective';
+  body.appendChild(persp);
+
+  const listeners = {};
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: (ev) => { (listeners[ev.type] || []).forEach((fn) => fn(ev)); },
+    addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); },
+    removeEventListener: (t, fn) => { listeners[t] = (listeners[t] || []).filter((x) => x !== fn); },
+    getComputedStyle: () => ({ position: 'relative' }),
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    document: {
+      body,
+      activeElement: null,
+      createElement: (t) => makeMockEl(t),
+      querySelector: (s) => {
+        if (s === '.cvat-canvas3d-perspective') return persp;
+        if (s === '.cvat3dpro-dock') return persp.querySelector('.cvat3dpro-dock');
+        return null;
+      },
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      getSettings: () => M.sanitizeSettings({}),
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false, hasRangeRings: false, hasKeyboardNudge: false }),
+      get3DRuntime: () => ({
+        job: { taskId: 61, id: 54 },
+        frameNumber: curFrame,
+        states: [],
+        activatedStateID: focusedClientID,
+        canvasInstance: {},
+      }),
+      findCanvas3DViewsAndObjects: () => ({
+        views: {
+          perspective: {
+            scene: {
+              children: [{
+                isPoints: true,
+                geometry: { getAttribute: (n) => (n === 'position' ? { array: groundPts } : null) },
+              }],
+            },
+          },
+        },
+      }),
+      findPointsObjectsInScene: (scene) => scene.children,
+      getCuboidsWithLiveTransforms: () => (curFrame === 0 ? cuboids : []),
+      getOpenCvatIssues: () => ({
+        frameOpen: openIssues.filter((i) => i.frame === curFrame && !i.resolved),
+        allOpen: openIssues.filter((i) => !i.resolved),
+        allTotal: openIssues.length,
+      }),
+      focusCuboid: (_store, cid) => { focusedClientID = cid; return true; },
+      activateCuboid: (_store, cid) => { focusedClientID = cid; },
+      changeFrame: (_store, f) => { changedToFrame = f; curFrame = f; return true; },
+      resolveCvatIssue: async (_store, iss) => { await iss.resolve(); return true; },
+    },
+  };
+  sb.window = sb;
+
+  vm.runInNewContext(smartSrc, sb);
+  vm.runInNewContext(panelSrc, sb);
+
+  const mockStore = { getState: () => ({}), dispatch: () => {} };
+  sb.__CVAT3DPRO_SMART__.startSmartTools(mockStore);
+  sb.__CVAT3DPRO_UI__.startUIPanel(mockStore);
+
+  // Frame 0 has 2 open CVAT issues (no double-count with geo QA on same clientID)
+  const badges = body.querySelectorAll('[data-role="qa-badge"]');
+  assert.ok(badges.length >= 1, 'Q button badge must be rendered');
+  assert.strictEqual(badges[0].textContent, '2');
+  assert.ok(!badges[0].classList.contains('is-hidden') && !badges[0].classList.contains('is-other-frame'));
+
+  // Press Q: jumps to highest-priority CVAT issue (#101 -> clientID 11)
+  const first = sb.__CVAT3DPRO_SMART__.jumpNextQAIssue();
+  assert.strictEqual(first.issueId, 101);
+  assert.strictEqual(focusedClientID, 11);
+
+  // Shift+Q: resolves #101, badge decrements from 2 -> 1 and advances to #102
+  await sb.__CVAT3DPRO_SMART__.resolveActiveCvatIssue();
+  assert.strictEqual(openIssues[0].resolved, true);
+  assert.strictEqual(badges[0].textContent, '1');
+  assert.strictEqual(focusedClientID, 12);
+
+  // Shift+Q again: resolves #102; frame 0 now clean while frame 3 still has 1 open CVAT issue -> amber badge '1'
+  await sb.__CVAT3DPRO_SMART__.resolveActiveCvatIssue();
+  assert.strictEqual(badges[0].textContent, '1');
+  assert.ok(badges[0].classList.contains('is-other-frame'), 'Badge must turn amber when other frames still have open CVAT issues');
+
+  // Press Q when current frame is clean: automatically jumps to next frame with open issue (frame 3)
+  sb.__CVAT3DPRO_SMART__.jumpNextQAIssue();
+  assert.strictEqual(changedToFrame, 3);
+
+  // Resolve last issue #103 -> badge hides cleanly
+  sb.__CVAT3DPRO_SMART__.jumpNextQAIssue();
+  await sb.__CVAT3DPRO_SMART__.resolveActiveCvatIssue();
+  assert.strictEqual(badges[0].textContent, '');
+  assert.ok(badges[0].classList.contains('is-hidden'), 'Badge must hide when 0 issues remain');
+});
+
+runTest('cvat_online_3d_to_2d_img_fallback_and_host_coexistence_highlight', async () => {
+  const makeEl = (tag = 'div') => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      width: 0,
+      height: 0,
+      naturalWidth: 0,
+      naturalHeight: 0,
+      style: {},
+      dataset: {},
+      attributes: {},
+      children: [],
+      parentElement: null,
+      offsetParent: null,
+      offsetLeft: 0,
+      offsetTop: 0,
+      offsetWidth: 320,
+      offsetHeight: 180,
+      clientWidth: 320,
+      clientHeight: 180,
+      clientLeft: 0,
+      clientTop: 0,
+      scrollLeft: 0,
+      scrollTop: 0,
+      _rect: { left: 0, top: 0, width: 320, height: 180 },
+      _ctxCalls: [],
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      appendChild(c) { c.parentElement = this; this.children.push(c); return c; },
+      append(...args) { args.forEach((c) => this.appendChild(c)); },
+      remove() {
+        if (this.parentElement) {
+          this.parentElement.children = this.parentElement.children.filter((x) => x !== this);
+          this.parentElement = null;
+        }
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          const parts = String(sel).split(',').map((s) => s.trim().replace(/^\./, ''));
+          if (parts.some((p) => cur.className.split(/\s+/).includes(p))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      getBoundingClientRect() { return { ...this._rect }; },
+      getContext() {
+        const calls = this._ctxCalls;
+        return {
+          clearRect(...a) { calls.push(['clearRect', ...a]); },
+          save() {},
+          restore() {},
+          beginPath() {},
+          closePath() {},
+          moveTo() {},
+          lineTo() {},
+          stroke() { calls.push(['stroke']); },
+          fill() {},
+          setLineDash() {},
+          strokeRect(...a) { calls.push(['strokeRect', ...a]); },
+          fillRect() {},
+          fillText(...a) { calls.push(['fillText', ...a]); },
+          measureText: (t) => ({ width: String(t || '').length * 6 }),
+        };
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      matchesSelector(sel) {
+        const cls = this.className.split(/\s+/);
+        if (sel.startsWith('.')) return cls.includes(sel.slice(1));
+        if (sel === 'canvas.cvat3dpro-proj2d-canvas') return this.tagName === 'CANVAS' && cls.includes('cvat3dpro-proj2d-canvas');
+        if (sel === 'canvas.cvat-cuboid-projection-overlay') return this.tagName === 'CANVAS' && cls.includes('cvat-cuboid-projection-overlay');
+        if (sel === ':scope > img, img' || sel === 'img') return this.tagName === 'IMG';
+        if (sel.includes(':not(')) return this.tagName === 'CANVAS' && !cls.includes('cvat3dpro-proj2d-canvas') && !cls.includes('cvat-cuboid-projection-overlay');
+        return false;
+      },
+      querySelectorAll(sel) {
+        const res = [];
+        const walk = (n) => {
+          for (const ch of n.children) {
+            if (sel.split(',').some((p) => ch.matchesSelector(p.trim()))) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return res;
+      },
+      querySelector(sel) {
+        if (sel === ':scope > img, img') return this.querySelectorAll('img')[0] || null;
+        return this.querySelectorAll(sel)[0] || null;
+      },
+    };
+    el.classList = {
+      contains: (c) => el.className.split(/\s+/).includes(c),
+      toggle(cls, force) {
+        const set = new Set(el.className.split(/\s+/).filter(Boolean));
+        const has = set.has(cls);
+        const next = force === undefined ? !has : Boolean(force);
+        if (next) set.add(cls);
+        else set.delete(cls);
+        el.className = Array.from(set).join(' ');
+      },
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  // Card 1: Host already has native projection overlay (`cam01`), must keep host controls intact while still glowing gold when cuboid is visible!
+  const cardHost = makeEl('div');
+  cardHost.className = 'cvat-context-image-wrapper';
+  const hdrHost = makeEl('div');
+  hdrHost.className = 'cvat-context-image-header';
+  hdrHost.textContent = 'cam01.jpg';
+  const hostCanvas = makeEl('canvas');
+  hostCanvas.width = 1920;
+  hostCanvas.height = 1020;
+  const nativeOv = makeEl('canvas');
+  nativeOv.className = 'cvat-cuboid-projection-overlay';
+  cardHost.append(hdrHost, hostCanvas, nativeOv);
+
+  // Card 2: Context card using <img> (`cam02_rear`) instead of <canvas>, must render Auto 360° projection onto overlay sized to naturalWidth x naturalHeight
+  const cardImg = makeEl('div');
+  cardImg.className = 'cvat-context-image-wrapper';
+  const hdrImg = makeEl('div');
+  hdrImg.className = 'cvat-context-image-header';
+  hdrImg.textContent = 'cam02_rear.jpg';
+  const imgEl = makeEl('img');
+  imgEl.naturalWidth = 1280;
+  imgEl.naturalHeight = 720;
+  imgEl._rect = { left: 0, top: 200, width: 320, height: 180 };
+  cardImg.append(hdrImg, imgEl);
+
+  body.append(cardHost, cardImg);
+
+  let fetchCalls = 0;
+  const rafQ = [];
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: (cb) => { rafQ.push(cb); return rafQ.length; },
+    document: {
+      body,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createElement: (t) => { const e = makeEl(t); e.offsetParent = body; return e; },
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      isCvatOnlineHost: () => true,
+      storageGet: async () => ({ cvat3dpro_calib_store: null }),
+      storageSet: async () => true,
+      fetchLocalHttp: async () => { fetchCalls++; return { ok: false, status: 0 }; },
+      get3DRuntime: () => ({ frameFilename: '000005.pcd', relatedFiles: 2, canvasInstance: {} }),
+      getSettings: () => M.sanitizeSettings({ auto360Fallback: true, highlightActiveCameraCard: true }),
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [
+        { clientID: 42, label: 'Car', color: '#3b82f6', points: [14, 0, -0.8, 0, 0, 0, 4.4, 1.85, 1.5], occluded: false, isActive: true, isLive: false },
+      ],
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), sb);
+  sb.__CVAT3DPRO_PROJ2D__.startProjection2D({});
+  await Promise.resolve();
+  await Promise.resolve();
+  while (rafQ.length) await rafQ.shift()();
+
+  // Host overlay card gets NO duplicate overlay/buttons, yet STILL glows gold because active cuboid #42 projects clearest on cam01!
+  assert.strictEqual(cardHost.querySelectorAll('canvas.cvat3dpro-proj2d-canvas').length, 0);
+  assert.strictEqual(hdrHost.querySelectorAll('.cvat3dpro-proj-controls').length, 0);
+  assert.ok(cardHost.classList.contains('cvat3dpro-cam-primary'), 'Host-projected card still highlights primary active camera');
+  assert.ok(cardHost.querySelector('.cvat3dpro-cam-hit-badge') !== null);
+
+  // <img> card receives live Auto 360° projection canvas sized to naturalWidth x naturalHeight!
+  const imgOv = cardImg.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  assert.ok(imgOv, 'Expected 2D projection overlay on <img> context card');
+  assert.strictEqual(imgOv.width, 1280);
+  assert.strictEqual(imgOv.height, 720);
+  assert.strictEqual(fetchCalls, 1);
+});
+
+runTest('activity_logger_work_time_idle_actions_and_exports', async () => {
+  const memStorage = {};
+  const memLS = {};
+  let docHidden = false;
+  let tickCount = 0;
+  let nowFake = 1700000000000;
+  let curFrame = 0;
+  let curFilename = 's01f00.pcd';
+  let curSaving = false;
+  let curActivated = null;
+  let curStates = [
+    { clientID: 1, shapeType: 'cuboid', points: [10, 0, -0.8, 0, 0, 0, 4.2, 1.8, 1.5], label: { name: 'Car' } },
+  ];
+  const storeListeners = [];
+  const docListeners = {};
+  const mockStore = {
+    getState: () => ({}),
+    dispatch: () => {},
+    subscribe: (fn) => { storeListeners.push(fn); return () => {}; },
+  };
+
+  const OriginalDate = Date;
+  class FakeDate extends OriginalDate {
+    constructor(...args) { super(...(args.length ? args : [nowFake])); }
+    static now() { return nowFake; }
+  }
+
+  const sb = {
+    Date: FakeDate,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    location: { hostname: 'cvat.edufun.ai' },
+    localStorage: {
+      getItem: (k) => (k in memLS ? memLS[k] : null),
+      setItem: (k, v) => { memLS[k] = String(v); },
+      removeItem: (k) => { delete memLS[k]; },
+    },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    window: null,
+    dispatchEvent: (ev) => { if (ev && ev.type === 'cvat3dpro:worklog-tick') tickCount++; },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    document: {
+      get hidden() { return docHidden; },
+      addEventListener: (t, fn) => { (docListeners[t] ||= []).push(fn); },
+      removeEventListener: () => {},
+    },
+    __CVAT3DPRO_BRIDGE__: {
+      isCvatOnlineHost: () => true,
+      storageGet: async (keys) => {
+        const out = {};
+        (keys || []).forEach((k) => { if (k in memStorage) out[k] = memStorage[k]; });
+        return out;
+      },
+      storageSet: async (obj) => { Object.assign(memStorage, obj); return true; },
+      get3DRuntime: () => ({
+        job: { taskId: 77, id: 88 },
+        frameNumber: curFrame,
+        frameFilename: curFilename,
+        states: curStates,
+        activatedStateID: curActivated,
+        annotator: 'hoa.la',
+        isSaving: curSaving,
+      }),
+    },
+  };
+  sb.window = sb;
+
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'activity_logger.js'), 'utf8'), sb);
+  const L = sb.__CVAT3DPRO_LOGGER__;
+  const U = sb.__CVAT3DPRO_LOG_UTILS__;
+  assert.ok(L && U, 'Exposes logger and utilities');
+
+  L.startActivityLogger(mockStore);
+  await Promise.resolve();
+
+  // 1. Active / Idle / Away / Paused deterministic tick accounting
+  nowFake += 4000;
+  assert.strictEqual(L.tickNow(nowFake), 'active'); // 4s active on frame 0
+  nowFake += 65000;
+  assert.strictEqual(L.tickNow(nowFake), 'idle'); // past 60s threshold -> capped 5s chunk accrues to idle
+  nowFake += 4000;
+  assert.strictEqual(L.tickNow(nowFake), 'idle'); // +4s idle -> 9s idle total
+
+  docHidden = true;
+  nowFake += 3000;
+  assert.strictEqual(L.tickNow(nowFake), 'away'); // tab hidden -> away
+  docHidden = false;
+  nowFake += 1000;
+  assert.strictEqual(L.tickNow(nowFake), 'active'); // return resets activity -> active
+
+  L.setPaused(true);
+  nowFake += 2000;
+  assert.strictEqual(L.tickNow(nowFake), 'paused');
+  L.setPaused(false);
+
+  // 2. Store diffs: create, select, attr change, tool target suppress vs manual edit, delete, frame switch, save
+  curStates = [
+    ...curStates,
+    { clientID: 2, shapeType: 'cuboid', points: [14, -2, -0.7, 0, 0, 0, 4.5, 1.9, 1.5], label: { name: 'Car, " Sedan' } },
+  ];
+  L.onStoreUpdate(mockStore); // creates #2
+
+  L.markToolTarget(2);
+  curStates[1] = { ...curStates[1], points: [14.2, -2, -0.8, 0, 0, 0, 4.5, 1.9, 1.5] };
+  L.onStoreUpdate(mockStore); // suppressed manual modify because tool already handled #2
+  L.logAction('tool_fit', 'tool', { clientID: 2, label: 'Car' });
+
+  curActivated = 2;
+  L.onStoreUpdate(mockStore); // cuboid_select
+
+  curStates[1] = { ...curStates[1], occluded: true };
+  L.onStoreUpdate(mockStore); // cuboid_attr_change
+
+  // Simulate Ctrl+Z undo via global keydown
+  (docListeners.keydown || []).forEach((fn) => fn({ ctrlKey: true, code: 'KeyZ', target: null }));
+
+  // Frame switch 0 -> 1
+  curFrame = 1;
+  curFilename = 's01f01.pcd';
+  curStates = [];
+  L.onStoreUpdate(mockStore);
+
+  // Save transition true -> false
+  curSaving = true;
+  L.onStoreUpdate(mockStore);
+  curSaving = false;
+  L.onStoreUpdate(mockStore);
+
+  await L.flushNow(false);
+  const snap = L.getLiveSnapshot();
+  assert.ok(snap.currentSession.activeMs >= 5000);
+  assert.strictEqual(snap.currentSession.idleMs, 9000);
+  assert.strictEqual(snap.currentSession.awayMs, 3000);
+  assert.strictEqual(snap.currentSession.pausedMs, 2000);
+  assert.strictEqual(snap.currentSession.boxesCreated, 1);
+  assert.strictEqual(snap.currentSession.boxesModified, 0, 'Tool-marked geometry update must not double-count as manual modify');
+  assert.strictEqual(snap.currentSession.savesCount, 1);
+  assert.strictEqual(snap.currentSession.undoCount, 1);
+  assert.strictEqual(snap.currentSession.frameSwitches, 1);
+  assert.strictEqual(Object.keys(snap.currentSession.perFrame).length, 2);
+  assert.ok(tickCount > 0);
+
+  // 3. Export builders: JSON + UTF-8 BOM CSVs with RFC 4180 escaping
+  const storeSnap = memStorage[U.WORKLOG_STORAGE_KEY];
+  const jsonTxt = U.buildFullJsonExport(storeSnap, snap.currentSession);
+  const parsedJson = JSON.parse(jsonTxt);
+  assert.strictEqual(parsedJson.schemaVersion, 1);
+  assert.strictEqual(parsedJson.overview.totalBoxesCreated, 1);
+
+  const evCsv = U.buildEventsCsv(storeSnap);
+  assert.ok(evCsv.startsWith('\uFEFFtimestamp_iso,'));
+  assert.ok(evCsv.includes('"Car, "" Sedan"'), 'CSV escapes commas and quotes properly');
+
+  const sessCsv = U.buildSessionsCsv(storeSnap, snap.currentSession);
+  assert.ok(sessCsv.startsWith('\uFEFFsession_id,'));
+  assert.ok(sessCsv.includes('hoa.la'));
+
+  const frmCsv = U.buildFramesCsv(storeSnap, snap.currentSession);
+  assert.ok(frmCsv.startsWith('\uFEFFsession_id,'));
+  assert.ok(frmCsv.includes('s01f01.pcd'));
+
+  L.stopActivityLogger();
+});
+
+runTest('ui_panel_3_tabs_online_2d_and_worklog_live_sync', () => {
+  let fakeActiveMs = 12000;
+  let fakeActions = 5;
+  const mockMakeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      title: '',
+      style: {},
+      dataset: {},
+      attributes: {},
+      children: [],
+      listeners: {},
+      classList: {
+        contains: (c) => el.className.split(/\s+/).includes(c),
+        add: (...cs) => {
+          const set = new Set(el.className.split(/\s+/).filter(Boolean));
+          cs.forEach((c) => set.add(c));
+          el.className = Array.from(set).join(' ');
+        },
+        remove: (...cs) => {
+          const rm = new Set(cs);
+          el.className = el.className.split(/\s+/).filter((c) => c && !rm.has(c)).join(' ');
+        },
+        toggle: (cls, force) => {
+          const set = new Set(el.className.split(/\s+/).filter(Boolean));
+          const has = set.has(cls);
+          const next = force === undefined ? !has : Boolean(force);
+          if (next) set.add(cls);
+          else set.delete(cls);
+          el.className = Array.from(set).join(' ');
+        },
+      },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+      append(...nodes) { nodes.forEach((n) => this.appendChild(n)); },
+      appendChild(n) { n.parentElement = this; this.children.push(n); return n; },
+      replaceChildren(...nodes) { this.children = []; nodes.forEach((n) => this.appendChild(n)); },
+      replaceWith() {},
+      remove() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 300 }),
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const match = (n) => {
+          if (sel === '.cvat3dpro-panel') return (n.className || '').split(/\s+/).includes('cvat3dpro-panel');
+          if (sel.startsWith('[data-role="')) {
+            const role = sel.slice(12, -2);
+            return n.dataset && n.dataset.role === role;
+          }
+          if (sel.startsWith('.')) return (n.className || '').split(/\s+/).includes(sel.slice(1));
+          return false;
+        };
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            if (match(ch)) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return res;
+      },
+    };
+    return el;
+  };
+
+  const body = mockMakeEl('body');
+  const appContent = mockMakeEl('div');
+  appContent.className = 'cvat-objects-appearance-content';
+  appContent.offsetParent = body;
+  body.appendChild(appContent);
+
+  const listeners = {};
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: (ev) => { (listeners[ev.type] || []).forEach((fn) => fn(ev)); },
+    addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); },
+    removeEventListener: () => {},
+    getComputedStyle: () => ({ position: 'relative' }),
+    setTimeout: (fn) => { if (typeof fn === 'function') fn(); return 1; },
+    clearTimeout: () => {},
+    document: {
+      body,
+      activeElement: null,
+      createElement: (t) => mockMakeEl(t),
+      querySelector: (s) => (s === '.cvat-objects-appearance-content' ? appContent : null),
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      isCvatOnlineHost: () => true,
+      getSettings: () => M.sanitizeSettings({}),
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false, hasRangeRings: false, hasKeyboardNudge: false }),
+    },
+    __CVAT3DPRO_PROJ2D__: {
+      getProjMode: () => '3d+2d',
+      getCalibSummary: () => ({ loaded: false, seqCount: 0, camCount: 0 }),
+      getCalibSource: () => 'auto360',
+    },
+  };
+  sb.window = sb;
+
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'activity_logger.js'), 'utf8'), sb);
+  sb.__CVAT3DPRO_LOGGER__ = {
+    getLiveSnapshot: () => ({
+      state: 'active',
+      manualPaused: false,
+      config: { enabled: true, idleThresholdSec: 60 },
+      currentSession: {
+        id: 's_test',
+        hostMode: 'online',
+        jobId: 99,
+        activeMs: fakeActiveMs,
+        boxesCreated: 2,
+        boxesModified: 3,
+        boxesDeleted: 0,
+        totalActions: fakeActions,
+        framesVisitedCount: 2,
+        perFrame: { '0': { activeMs: 6000 }, '1': { activeMs: 6000 } },
+      },
+      currentFrame: 1,
+      currentFrameStats: { activeMs: 6000 },
+      idleSecNow: 0,
+      overview: { totalSessions: 1, totalActiveMs: fakeActiveMs, totalActions: fakeActions },
+      recentEvents: [{ tsIso: '2026-11-28T08:00:00.000Z', type: 'tool_fit', clientID: 7, frame: 1 }],
+    }),
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8'), sb);
+  sb.__CVAT3DPRO_UI__.startUIPanel({});
+
+  const tabBtns = body.querySelectorAll('.cvat3dpro-tab-btn');
+  assert.strictEqual(tabBtns.length, 3, 'Must show all 3 tabs (Hiển thị, 2D, Log) even on CVAT Online');
+  assert.deepStrictEqual(tabBtns.map((b) => b.dataset.tab), ['display', 'proj2d', 'worklog']);
+
+  // Click Tab 2D on CVAT Online
+  tabBtns[1].listeners.click[0]();
+  assert.ok(body.querySelector('[data-role="proj-mode-select"]'), 'Tab 2D opens on CVAT Online');
+
+  // Click Tab Log and verify timer + in-place updates
+  body.querySelectorAll('.cvat3dpro-tab-btn')[2].listeners.click[0]();
+  const timerNode = body.querySelector('[data-role="log-timer"]');
+  assert.ok(timerNode && timerNode.textContent === '00:00:12');
+  assert.ok(body.querySelector('[data-role="log-export-json"]'));
+  assert.ok(body.querySelector('[data-role="log-export-events"]'));
+
+  fakeActiveMs = 65000;
+  fakeActions = 11;
+  sb.dispatchEvent(new sb.CustomEvent('cvat3dpro:worklog-tick'));
+  assert.strictEqual(body.querySelector('[data-role="log-timer"]'), timerNode, 'In-place update must preserve timer DOM node');
+  assert.strictEqual(timerNode.textContent, '00:01:05');
+  assert.strictEqual(body.querySelector('[data-role="log-kpi-actions"]').textContent, '11');
+});
+
+runTest('qa_shortcut_moved_to_I_freeing_Q_and_manual_dismiss_online_issues', async () => {
+  // 1. Verify keyboard_nudge.js leaves KeyQ (CVAT Occluded) and Alt+KeyI (CVAT 3D tilt) alone, while KeyI / Shift+KeyI drive QA jump & manual dismiss
+  const nudgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'keyboard_nudge.js'), 'utf8');
+  assert.ok(!nudgeSrc.includes("'KeyQ'"), 'Must NOT intercept CVAT built-in Q (Switch occluded)');
+  assert.ok(nudgeSrc.includes("event.code === 'KeyI' && !event.altKey"));
+
+  const docKeyHandlers = [];
+  let jumpCalls = 0;
+  let resolveCalls = 0;
+  const nudgeSb = {
+    window: null,
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    document: {
+      addEventListener: (t, fn) => { if (t === 'keydown') docKeyHandlers.push(fn); },
+      removeEventListener: () => {},
+      querySelectorAll: () => [],
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      getSettings: () => M.sanitizeSettings({}),
+      detectHostAppearanceFeatures: () => ({ hasKeyboardNudge: false }),
+      get3DRuntime: () => ({ frameNumber: 0, states: [], activatedStateID: 1 }),
+    },
+    __CVAT3DPRO_SMART__: {
+      jumpNextQAIssue: () => { jumpCalls++; return null; },
+      resolveActiveCvatIssue: async () => { resolveCalls++; return true; },
+    },
+  };
+  nudgeSb.window = nudgeSb;
+  vm.runInNewContext(nudgeSrc, nudgeSb);
+  nudgeSb.__CVAT3DPRO_NUDGE__.startKeyboardNudge({});
+  assert.strictEqual(docKeyHandlers.length, 1);
+
+  const dispatchKey = async (opts) => {
+    let prevented = false;
+    let stopped = false;
+    await docKeyHandlers[0]({
+      code: opts.code,
+      shiftKey: Boolean(opts.shiftKey),
+      altKey: Boolean(opts.altKey),
+      ctrlKey: false,
+      metaKey: false,
+      target: null,
+      preventDefault: () => { prevented = true; },
+      stopPropagation: () => { stopped = true; },
+    });
+    return { prevented, stopped };
+  };
+
+  const qRes = await dispatchKey({ code: 'KeyQ' });
+  assert.strictEqual(qRes.prevented, false, 'KeyQ must pass through untouched to CVAT');
+  const altIRes = await dispatchKey({ code: 'KeyI', altKey: true });
+  assert.strictEqual(altIRes.prevented, false, 'Alt+KeyI must pass through untouched to CVAT 3D');
+  assert.strictEqual(jumpCalls, 0);
+
+  const iRes = await dispatchKey({ code: 'KeyI' });
+  assert.strictEqual(iRes.prevented, true);
+  assert.strictEqual(jumpCalls, 1);
+
+  const shiftIRes = await dispatchKey({ code: 'KeyI', shiftKey: true });
+  assert.strictEqual(shiftIRes.prevented, true);
+  assert.strictEqual(resolveCalls, 1);
+
+  // 2. Verify cvat_bridge.js resolves manual CVAT Online issues even if auth.user is absent (falls back to issue.owner or no-arg)
+  let dispatchedResolveAction = false;
+  let ownerSeen = null;
+  const bridgeSb = {
+    window: null,
+    addEventListener: () => {},
+    location: { hostname: 'cvat.edufun.ai', pathname: '/tasks/1/jobs/1' },
+    document: { title: 'CVAT', querySelector: () => null },
+    __CVAT3DPRO_MATH__: M,
+  };
+  bridgeSb.window = bridgeSb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'cvat_bridge.js'), 'utf8'), bridgeSb);
+  const manualOnlineIssue = {
+    id: 777,
+    frame: 0,
+    resolved: false,
+    position: [120, 120, 0], // far from any box, no ID:# marker
+    comments: [{ message: 'Manual review comment on CVAT Online' }],
+    owner: { username: 'reviewer1' },
+    async resolve(u) {
+      ownerSeen = u;
+      this.resolved = true;
+    },
+  };
+  const fakeOnlineStore = {
+    getState: () => ({
+      auth: {},
+      annotation: {
+        job: { instance: { dimension: '3d', id: 10 } },
+        player: { frame: { number: 0, filename: 's01f00.pcd' } },
+        annotations: { states: [], activatedStateID: null },
+        canvas: { instance: {} },
+      },
+      review: { issues: [manualOnlineIssue], frameIssues: [] }, // CVAT Online empty frameIssues edge case
+    }),
+    dispatch: (act) => { if (act && act.type === 'RESOLVE_ISSUE_SUCCESS') dispatchedResolveAction = true; },
+  };
+  const openInfo = bridgeSb.__CVAT3DPRO_BRIDGE__.getOpenCvatIssues(fakeOnlineStore);
+  assert.strictEqual(openInfo.frameOpen.length, 1, 'Falls back to review.issues for current frame');
+  const okResolve = await bridgeSb.__CVAT3DPRO_BRIDGE__.resolveCvatIssue(fakeOnlineStore, manualOnlineIssue);
+  assert.strictEqual(okResolve, true);
+  assert.strictEqual(manualOnlineIssue.resolved, true);
+  assert.deepStrictEqual(ownerSeen, { username: 'reviewer1' });
+  assert.strictEqual(dispatchedResolveAction, true);
+
+  // 3. Verify smart_tools.js + ui_panel.js: Dock shows 'I', manual CVAT issue resolves without selection,
+  // geometric QA alert dismisses via Shift+I, updates badge & localStorage, and restores cleanly
+  const memLS = {};
+  let emptyCuboid = {
+    clientID: 55,
+    label: 'Car',
+    points: [12, 0, -0.8, 0, 0, 0, 4.4, 1.85, 1.5], // 0 points inside -> [TRỐNG] geo QA warning
+    isLive: false,
+  };
+  const emptyPts = new Float32Array([0, 0, -1.7, 5, 5, -1.7, -5, -5, -1.7]);
+  const makeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      title: '',
+      style: {},
+      dataset: {},
+      attributes: {},
+      children: [],
+      listeners: {},
+      classList: {
+        contains: (c) => el.className.split(/\s+/).includes(c),
+        add: (...cs) => {
+          const s = new Set(el.className.split(/\s+/).filter(Boolean));
+          cs.forEach((c) => s.add(c));
+          el.className = Array.from(s).join(' ');
+        },
+        remove: (...cs) => {
+          const rm = new Set(cs);
+          el.className = el.className.split(/\s+/).filter((c) => c && !rm.has(c)).join(' ');
+        },
+        toggle: (c, f) => {
+          const has = el.className.split(/\s+/).includes(c);
+          const next = f === undefined ? !has : Boolean(f);
+          if (next) el.classList.add(c);
+          else el.classList.remove(c);
+          return next;
+        },
+      },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+      append(...nodes) { nodes.forEach((n) => this.appendChild(n)); },
+      appendChild(n) { n.parentElement = this; this.children.push(n); return n; },
+      replaceChildren(...nodes) { this.children = []; nodes.forEach((n) => this.appendChild(n)); },
+      replaceWith() {},
+      remove() {},
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const match = (n) => {
+          if (sel.includes('[data-role="')) {
+            const m = sel.match(/\[data-role="([^"]+)"\]/);
+            return m && n.dataset && n.dataset.role === m[1];
+          }
+          if (sel === 'kbd') return n.tagName === 'KBD';
+          if (sel === '.cvat3dpro-dock') return (n.className || '').includes('cvat3dpro-dock') && !(n.className || '').includes('toast');
+          return false;
+        };
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            if (match(ch)) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return res;
+      },
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  const persp = makeEl('div');
+  persp.className = 'cvat-canvas3d-perspective';
+  const appBody = makeEl('div');
+  appBody.className = 'cvat-objects-appearance-content';
+  appBody.offsetParent = body;
+  appBody.getBoundingClientRect = () => ({ left: 0, top: 0, width: 280, height: 300 });
+  body.append(persp, appBody);
+
+  let manualOpen = true;
+  const qaManualIssue = {
+    id: 888,
+    frame: 0,
+    resolved: false,
+    position: [99, 99, 0], // no matching box
+    comments: [{ message: 'Manual CVAT Online review note' }],
+    async resolve() { this.resolved = true; manualOpen = false; },
+  };
+  const uiListeners = {};
+  const fullSb = {
+    window: null,
+    localStorage: {
+      getItem: (k) => (k in memLS ? memLS[k] : null),
+      setItem: (k, v) => { memLS[k] = String(v); },
+    },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: (ev) => { (uiListeners[ev.type] || []).forEach((fn) => fn(ev)); },
+    addEventListener: (t, fn) => { (uiListeners[t] ||= []).push(fn); },
+    removeEventListener: () => {},
+    getComputedStyle: () => ({ position: 'relative' }),
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    document: {
+      body,
+      activeElement: null,
+      createElement: (t) => makeEl(t),
+      querySelector: (s) => {
+        if (s === '.cvat-canvas3d-perspective') return persp;
+        if (s === '.cvat-objects-appearance-content') return appBody;
+        if (s === '.cvat3dpro-dock') return persp.querySelector('.cvat3dpro-dock');
+        return null;
+      },
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      getSettings: () => M.sanitizeSettings({}),
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false, hasRangeRings: false, hasKeyboardNudge: false }),
+      get3DRuntime: () => ({ job: { taskId: 5, id: 12 }, frameNumber: 0, states: [], activatedStateID: null, canvasInstance: {} }),
+      findCanvas3DViewsAndObjects: () => ({
+        views: { perspective: { scene: { children: [{ isPoints: true, geometry: { getAttribute: (k) => (k === 'position' ? { array: emptyPts } : null) } }] } } },
+      }),
+      findPointsObjectsInScene: (sc) => sc.children,
+      getCuboidsWithLiveTransforms: () => [emptyCuboid],
+      getOpenCvatIssues: () => ({
+        frameOpen: manualOpen ? [qaManualIssue] : [],
+        allOpen: manualOpen ? [qaManualIssue] : [],
+        allTotal: 1,
+      }),
+      focusCuboid: () => true,
+      activateCuboid: () => {},
+      resolveCvatIssue: async (_s, iss) => { await iss.resolve(); return true; },
+    },
+  };
+  fullSb.window = fullSb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'smart_tools.js'), 'utf8'), fullSb);
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8'), fullSb);
+
+  fullSb.__CVAT3DPRO_SMART__.startSmartTools({});
+  fullSb.__CVAT3DPRO_UI__.startUIPanel({});
+
+  const qaBtn = body.querySelector('[data-role="qa-btn"]');
+  assert.ok(qaBtn, 'QA dock button exists');
+  assert.strictEqual(qaBtn.querySelector('kbd').textContent, 'I', 'Dock QA key hint must show I');
+  assert.strictEqual(body.querySelector('[data-role="qa-badge"]').textContent, '2'); // 1 manual CVAT issue + 1 geo [TRỐNG]
+  assert.strictEqual(body.querySelector('[data-role="qa-restore-row"]').style.display, 'none');
+
+  // Shift+I #1 (without even pressing I first): resolves manual CVAT Online issue #888!
+  await fullSb.__CVAT3DPRO_SMART__.resolveActiveCvatIssue();
+  assert.strictEqual(qaManualIssue.resolved, true);
+  assert.strictEqual(body.querySelector('[data-role="qa-badge"]').textContent, '1');
+
+  // Shift+I #2: manually dismisses geometric QA [TRỐNG] on cuboid #55 & persists to localStorage!
+  await fullSb.__CVAT3DPRO_SMART__.resolveActiveCvatIssue();
+  assert.strictEqual(fullSb.__CVAT3DPRO_SMART__.scanCurrentFrameIssues().length, 0);
+  assert.strictEqual(fullSb.__CVAT3DPRO_SMART__.getDismissedQACount(), 1);
+  assert.ok(memLS.cvat3dpro_qa_dismissed_v1 && memLS.cvat3dpro_qa_dismissed_v1.includes('0|55|EMPTY'));
+  assert.ok(body.querySelector('[data-role="qa-badge"]').classList.contains('is-hidden'));
+  assert.strictEqual(body.querySelector('[data-role="qa-restore-row"]').style.display, 'flex');
+
+  // Restore button brings back the dismissed geometric QA alert
+  const restored = fullSb.__CVAT3DPRO_SMART__.restoreDismissedQAIssues(false);
+  assert.strictEqual(restored, 1);
+  assert.strictEqual(fullSb.__CVAT3DPRO_SMART__.scanCurrentFrameIssues().length, 1);
+  assert.strictEqual(body.querySelector('[data-role="qa-badge"]').textContent, '1');
+  assert.strictEqual(body.querySelector('[data-role="qa-restore-row"]').style.display, 'none');
+});
+
+runTest('nuscenes_6cam_auto360_projection_card_promotion_and_calib_import', async () => {
+  // 1. Canonical camera extraction across nuScenes/CVAT filename variants without regressing numbered camXX
+  assert.strictEqual(M.extractCameraKey('n015-2018-07-24-11-22-45+0800__CAM_BACK_RIGHT__1532402927647895.jpg'), 'cam_back_right');
+  assert.strictEqual(M.extractCameraKey('G02_0001_CAM_FRONT_LEFT.jpg'), 'cam_front_left');
+  assert.strictEqual(M.extractCameraKey('CAM_BACK'), 'cam_back');
+  assert.strictEqual(M.extractCameraKey('cam02_rear.jpg'), 'cam02');
+
+  // 2. nuScenes 6-cam preset auto-detection & rig override modes while keeping 4-cam generic rig intact
+  const nusc6Keys = ['cam_front', 'cam_front_right', 'cam_back_right', 'cam_back', 'cam_back_left', 'cam_front_left'];
+  const frontSpec = M.inferAuto360CameraSpec('cam_front', 0, 6, nusc6Keys, 'G02_0001.pcd');
+  const backSpec = M.inferAuto360CameraSpec('cam_back', 3, 6, nusc6Keys, 'G02_0001.pcd');
+  const backRightSpec = M.inferAuto360CameraSpec('cam_back_right', 2, 6, nusc6Keys, 'G02_0001.pcd');
+  const frontRightSpec = M.inferAuto360CameraSpec('cam_front_right', 1, 6, nusc6Keys, 'G02_0001.pcd');
+  assert.strictEqual(frontSpec.rigPreset, 'nuscenes6');
+  assert.strictEqual(frontSpec.azimuthDeg, 90);
+  assert.strictEqual(backSpec.azimuthDeg, -90);
+  assert.strictEqual(backRightSpec.azimuthDeg, -20);
+  assert.strictEqual(frontRightSpec.azimuthDeg, 35);
+  assert.ok(Math.abs(frontSpec.fovDeg - 64.6) < 0.2);
+  assert.ok(Math.abs(backSpec.fovDeg - 89.4) < 0.2);
+
+  // 4-cam generic rig must keep +X = 0 / -X = 180
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam_front', 0, 4, ['cam_front', 'cam_back', 'cam_left', 'cam_right']), 0);
+  assert.strictEqual(M.inferAuto360AzimuthDeg('cam_back', 1, 4, ['cam_front', 'cam_back', 'cam_left', 'cam_right']), 180);
+
+  // Explicit rig overrides
+  const xSpec = M.inferAuto360CameraSpec('cam_front', 0, 6, nusc6Keys, '', 'nuscenes_x');
+  assert.strictEqual(xSpec.rigPreset, 'nuscenes6_x');
+  assert.strictEqual(xSpec.azimuthDeg, 0);
+  const gySpec = M.inferAuto360CameraSpec('cam_front', 0, 4, ['cam_front', 'cam_back', 'cam_left', 'cam_right'], '', 'generic_y');
+  assert.strictEqual(gySpec.rigPreset, 'generic_y');
+  assert.strictEqual(gySpec.azimuthDeg, 90);
+
+  // 3. Screenshot scenario: 2 cars straight behind ego (-Y), cards open on CAM_BACK_RIGHT (top) & CAM_FRONT_RIGHT (bottom),
+  //    with React offset hook positioned BEFORE contextImageData hook
+  const makeEl = (tag = 'div') => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      title: '',
+      width: 0,
+      height: 0,
+      style: {},
+      dataset: {},
+      attributes: {},
+      children: [],
+      parentElement: null,
+      offsetParent: null,
+      offsetLeft: 0,
+      offsetTop: 0,
+      offsetWidth: 320,
+      offsetHeight: 180,
+      clientWidth: 320,
+      clientHeight: 180,
+      clientLeft: 0,
+      clientTop: 0,
+      scrollLeft: 0,
+      scrollTop: 0,
+      _rect: { left: 0, top: 0, width: 320, height: 180 },
+      _ctxCalls: [],
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      appendChild(c) { c.parentElement = this; this.children.push(c); return c; },
+      append(...args) { args.forEach((c) => this.appendChild(c)); },
+      remove() {
+        if (this.parentElement) {
+          this.parentElement.children = this.parentElement.children.filter((x) => x !== this);
+          this.parentElement = null;
+        }
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          const parts = String(sel).split(',').map((s) => s.trim().replace(/^\./, ''));
+          if (parts.some((p) => cur.className.split(/\s+/).includes(p))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      getBoundingClientRect() { return { ...this._rect }; },
+      getContext() {
+        const calls = this._ctxCalls;
+        return {
+          clearRect(...a) { calls.push(['clearRect', ...a]); },
+          save() {},
+          restore() {},
+          beginPath() {},
+          closePath() {},
+          moveTo() {},
+          lineTo() {},
+          stroke() { calls.push(['stroke']); },
+          fill() { calls.push(['fill']); },
+          setLineDash() {},
+          strokeRect(...a) { calls.push(['strokeRect', ...a]); },
+          fillRect(...a) { calls.push(['fillRect', ...a]); },
+          fillText(...a) { calls.push(['fillText', ...a]); },
+          measureText: (t) => ({ width: String(t || '').length * 6 }),
+        };
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      matchesSelector(sel) {
+        const cls = this.className.split(/\s+/);
+        if (sel.startsWith('.')) return cls.includes(sel.slice(1));
+        if (sel === 'canvas.cvat3dpro-proj2d-canvas') return this.tagName === 'CANVAS' && cls.includes('cvat3dpro-proj2d-canvas');
+        if (sel === 'canvas.cvat-cuboid-projection-overlay') return this.tagName === 'CANVAS' && cls.includes('cvat-cuboid-projection-overlay');
+        if (sel.includes(':not(')) return this.tagName === 'CANVAS' && !cls.includes('cvat3dpro-proj2d-canvas') && !cls.includes('cvat-cuboid-projection-overlay');
+        return false;
+      },
+      querySelectorAll(sel) {
+        const res = [];
+        const walk = (n) => {
+          for (const ch of n.children) {
+            if (sel.split(',').some((p) => ch.matchesSelector(p.trim()))) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return res;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+    };
+    el.classList = {
+      contains: (c) => el.className.split(/\s+/).includes(c),
+      toggle: (cls, force) => {
+        const set = new Set(el.className.split(/\s+/).filter(Boolean));
+        const has = set.has(cls);
+        const next = force === undefined ? !has : Boolean(force);
+        if (next) set.add(cls);
+        else set.delete(cls);
+        el.className = Array.from(set).join(' ');
+      },
+    };
+    return el;
+  };
+
+  const sortedNuscNames = [
+    'n015__CAM_BACK__100.jpg',
+    'n015__CAM_BACK_LEFT__100.jpg',
+    'n015__CAM_BACK_RIGHT__100.jpg',
+    'n015__CAM_FRONT__100.jpg',
+    'n015__CAM_FRONT_LEFT__100.jpg',
+    'n015__CAM_FRONT_RIGHT__100.jpg',
+  ].sort();
+  const imgDataMap = Object.fromEntries(sortedNuscNames.map((n) => [n, { width: 1600, height: 900 }]));
+  const wirePreOffsetReact = (hdrEl, initIdx) => {
+    const offHook = { memoizedState: initIdx, queue: { dispatch: null }, next: null };
+    const dataHook = { memoizedState: imgDataMap, next: null };
+    offHook.next = dataHook;
+    offHook.queue.dispatch = (nextIdx) => {
+      offHook.memoizedState = nextIdx;
+      hdrEl.textContent = sortedNuscNames[nextIdx];
+    };
+    hdrEl.textContent = sortedNuscNames[initIdx];
+    return { memoizedState: offHook, return: null };
+  };
+
+  const body = makeEl('body');
+  const cardTop = makeEl('div');
+  cardTop.className = 'cvat-context-image-wrapper';
+  cardTop._rect = { left: 950, top: 60, width: 320, height: 180 };
+  const hdrTop = makeEl('div');
+  hdrTop.className = 'cvat-context-image-header';
+  const canTop = makeEl('canvas');
+  canTop.width = 1600;
+  canTop.height = 900;
+  cardTop.append(hdrTop, canTop);
+  cardTop.__reactFiber$mock = wirePreOffsetReact(hdrTop, sortedNuscNames.indexOf('n015__CAM_BACK_RIGHT__100.jpg'));
+
+  const cardBot = makeEl('div');
+  cardBot.className = 'cvat-context-image-wrapper';
+  cardBot._rect = { left: 950, top: 260, width: 320, height: 180 };
+  const hdrBot = makeEl('div');
+  hdrBot.className = 'cvat-context-image-header';
+  const canBot = makeEl('canvas');
+  canBot.width = 1600;
+  canBot.height = 900;
+  cardBot.append(hdrBot, canBot);
+  cardBot.__reactFiber$mock = wirePreOffsetReact(hdrBot, sortedNuscNames.indexOf('n015__CAM_FRONT_RIGHT__100.jpg'));
+
+  body.append(cardTop, cardBot);
+
+  let activeID = null;
+  const carsBehind = [
+    { clientID: 1, label: 'Car', color: '#38bdf8', points: [-0.3, -9.0, -0.9, 0, 0, Math.PI * 0.5, 4.6, 1.8, 1.9], occluded: false },
+    { clientID: 2, label: 'Car', color: '#38bdf8', points: [-0.3, -17.0, -1.2, 0, 0, Math.PI * 0.5, 4.5, 1.7, 1.3], occluded: false },
+  ];
+
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: () => 1,
+    document: {
+      body,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createElement: (t) => { const e = makeEl(t); e.offsetParent = body; return e; },
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      isCvatOnlineHost: () => true,
+      storageGet: async () => ({}),
+      storageSet: async () => true,
+      fetchLocalHttp: async () => ({ ok: false, status: 0 }),
+      get3DRuntime: () => ({ frameFilename: 'G02_0001.pcd', relatedFiles: 6, activatedStateID: activeID, canvasInstance: {} }),
+      getSettings: () => M.sanitizeSettings({ auto360Fallback: true, highlightActiveCameraCard: true, autoFocusActiveCamera: true }),
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => carsBehind.map((c) => ({ ...c, isActive: c.clientID === activeID, isLive: false })),
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), sb);
+
+  // Neither car selected -> 0 false cuboid projections in CAM_BACK_RIGHT or CAM_FRONT_RIGHT!
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  const ovTopBefore = cardTop.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  const ovBotBefore = cardBot.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  assert.ok(ovTopBefore && !ovTopBefore._ctxCalls.some((c) => c[0] === 'strokeRect' || c[0] === 'fill'), 'Rear cars must not falsely project into CAM_BACK_RIGHT');
+  assert.ok(ovBotBefore && !ovBotBefore._ctxCalls.some((c) => c[0] === 'strokeRect' || c[0] === 'fill'), 'Rear cars must not falsely project into CAM_FRONT_RIGHT');
+
+  // Select car #1 -> top card promotes from CAM_BACK_RIGHT -> CAM_BACK, glows gold, and draws boxes in center of CAM_BACK!
+  activeID = 1;
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.strictEqual(hdrTop.textContent, 'n015__CAM_BACK__100.jpg', 'Top card must promote to CAM_BACK even when offset hook precedes data hook');
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.ok(cardTop.classList.contains('cvat3dpro-cam-primary'), 'Promoted CAM_BACK card must glow primary gold');
+  const badge = cardTop.querySelector('.cvat3dpro-cam-hit-badge');
+  assert.ok(badge && badge.textContent.includes('#1'), 'Primary badge must show #1');
+  const ovBack = cardTop.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  const rects = ovBack._ctxCalls.filter((c) => c[0] === 'strokeRect');
+  assert.ok(rects.length >= 2, 'Promoted CAM_BACK card must draw projected bounding boxes for rear cars');
+  const rectMidX = rects[0][1] + rects[0][3] * 0.5;
+  assert.ok(rectMidX > 500 && rectMidX < 1100, `Projected rear car should appear near center of CAM_BACK, got x=${rectMidX}`);
+
+  // 4. nuScenes calibrated_sensor quaternion + translation JSON import
+  const nuscCalibJson = {
+    LIDAR_TOP: {
+      translation: [0.943713, 0.0, 1.84023],
+      rotation: [0.706749, -0.015301, 0.017397, -0.707085],
+    },
+    CAM_FRONT: {
+      translation: [1.700791, 0.015946, 1.510958],
+      rotation: [0.499802, -0.503031, 0.497777, -0.499371],
+      camera_intrinsic: [
+        [1266.41720, 0.0, 816.26701],
+        [0.0, 1266.41720, 504.59725],
+        [0.0, 0.0, 1.0],
+      ],
+    },
+  };
+  const parsedNusc = M.parseRawCalibJson(nuscCalibJson);
+  assert.ok(parsedNusc && parsedNusc.defaultCameras && parsedNusc.defaultCameras.cam_front, 'Must import nuScenes calibrated_sensor JSON');
+  assert.deepStrictEqual(parsedNusc.defaultCameras.cam_front.size, [1600, 900]);
+  const ptFwd = M.worldToCamPoint([0, 15, -0.5], parsedNusc.defaultCameras.cam_front.T);
+  assert.ok(ptFwd[2] > 12, 'Forward +Y LiDAR point must lie in front of nuScenes CAM_FRONT');
+  const uvFwd = M.projectCamPoint(ptFwd, parsedNusc.defaultCameras.cam_front, 1, 1);
+  assert.ok(uvFwd && uvFwd[0] > 700 && uvFwd[0] < 920, `Forward +Y point must project near horizontal center of CAM_FRONT, got u=${uvFwd && uvFwd[0]}`);
+
+  // 5. CSS & UI wiring checks
+  const cssSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  assert.ok(cssSrc.includes('.cvat-context-image-wrapper > .cvat-context-image-header') && cssSrc.includes('overflow: visible !important'));
+  assert.ok(/\.cvat3dpro-proj-controls\s*\{[\s\S]*?position:\s*absolute;/.test(cssSrc));
+  assert.ok(panelSrc.includes('auto360-rig-select') && panelSrc.includes('updateDockPosition'));
+});
+
+runTest('projected_2d_range_rings_on_360_camera_images', () => {
+  // 1. Settings defaults & sanitization
+  assert.strictEqual(M.DEFAULT_SETTINGS.showRangeRings2D, true);
+  assert.strictEqual(M.sanitizeSettings({ showRangeRings2D: false }).showRangeRings2D, false);
+  assert.strictEqual(M.sanitizeSettings({}).showRangeRings2D, true);
+
+  // Helper mock CanvasRenderingContext2D recording geometry + label boxes
+  const makeMockCtx = () => {
+    const calls = [];
+    let moveCount = 0;
+    let lineCount = 0;
+    const ctx = {
+      calls,
+      fillRects: [],
+      texts: [],
+      strokes: [],
+      strokeStyle: '#000',
+      fillStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      globalAlpha: 1,
+      font: '10px sans-serif',
+      textBaseline: 'top',
+      textAlign: 'left',
+      save() { calls.push(['save']); },
+      restore() { calls.push(['restore']); },
+      beginPath() { moveCount = 0; lineCount = 0; calls.push(['beginPath']); },
+      closePath() { calls.push(['closePath']); },
+      moveTo(x, y) { moveCount++; calls.push(['moveTo', x, y]); },
+      lineTo(x, y) { lineCount++; calls.push(['lineTo', x, y]); },
+      setLineDash() {},
+      stroke() {
+        calls.push(['stroke', ctx.strokeStyle, ctx.lineWidth, moveCount, lineCount]);
+        ctx.strokes.push({ strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth, lineCount });
+      },
+      fill() { calls.push(['fill']); },
+      strokeRect(...a) { calls.push(['strokeRect', ...a]); },
+      fillRect(x, y, w, h) {
+        calls.push(['fillRect', x, y, w, h, ctx.fillStyle]);
+        ctx.fillRects.push({ x, y, w, h, fillStyle: ctx.fillStyle });
+      },
+      fillText(text, x, y) {
+        calls.push(['fillText', text, x, y, ctx.fillStyle]);
+        ctx.texts.push({ text, x, y, fillStyle: ctx.fillStyle });
+      },
+      measureText(t) { return { width: String(t || '').length * 7 }; },
+      clearRect(...a) { calls.push(['clearRect', ...a]); },
+    };
+    return ctx;
+  };
+
+  // 2. Pure ring projection on nuScenes CAM_FRONT & CAM_BACK (1600x900)
+  const frontSpec = M.inferAuto360CameraSpec('CAM_FRONT', 0, 6, ['CAM_FRONT', 'CAM_FRONT_LEFT', 'CAM_FRONT_RIGHT', 'CAM_BACK', 'CAM_BACK_LEFT', 'CAM_BACK_RIGHT']);
+  const frontCam = M.buildAuto360CameraCalib(1600, 900, frontSpec.azimuthDeg, frontSpec.fovDeg, frontSpec.pitchDeg, { pos: frontSpec.pos });
+  const ctxFront = makeMockCtx();
+  const resFront = M.drawProjectedRangeRingsOnCanvas(ctxFront, 1600, 900, frontCam, {
+    radii: [10, 20, 30, 50],
+    groundZ: -1.73,
+    groundZOffset: 0,
+    displayWidth: 400,
+    showLabels: true,
+  });
+
+  assert.strictEqual(resFront.ringsDrawn, 4, 'All 4 range rings must project onto nuScenes CAM_FRONT road');
+  assert.strictEqual(resFront.labelsDrawn, 4, 'All 4 range ring labels must render on CAM_FRONT');
+  assert.deepStrictEqual(resFront.visibleRadii, [10, 20, 30, 50]);
+  assert.deepStrictEqual(ctxFront.texts.map((t) => t.text), ['10m', '20m', '30m', '50m']);
+  assert.strictEqual(ctxFront.calls.some((c) => c[0] === 'strokeRect'), false, 'Ring labels must not emit strokeRect calls');
+  // 2 strokes per ring (dark casing + colored stroke)
+  assert.strictEqual(ctxFront.strokes.length, 8);
+  assert.strictEqual(ctxFront.strokes[1].strokeStyle, M.RING_COLORS[0]);
+  assert.strictEqual(ctxFront.strokes[3].strokeStyle, M.RING_COLORS[1]);
+  assert.strictEqual(ctxFront.strokes[5].strokeStyle, M.RING_COLORS[2]);
+  assert.strictEqual(ctxFront.strokes[7].strokeStyle, M.RING_COLORS[3]);
+
+  // Verify label pill bounding boxes do not overlap each other
+  const bgPills = ctxFront.fillRects.filter((r) => r.fillStyle === 'rgba(9, 14, 26, 0.84)');
+  assert.strictEqual(bgPills.length, 4);
+  for (let i = 0; i < bgPills.length; i++) {
+    for (let j = i + 1; j < bgPills.length; j++) {
+      const a = bgPills[i];
+      const b = bgPills[j];
+      const overlaps = !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+      assert.strictEqual(overlaps, false, `Range ring labels ${i} and ${j} must not collide`);
+    }
+  }
+
+  // Raising groundZOffset (+0.6m) shifts ground rings higher in image (smaller y coordinate)
+  const ctxRaised = makeMockCtx();
+  M.drawProjectedRangeRingsOnCanvas(ctxRaised, 1600, 900, frontCam, {
+    radii: [10, 20, 30, 50],
+    groundZ: -1.73,
+    groundZOffset: 0.6,
+    displayWidth: 400,
+    showLabels: true,
+  });
+  const label10Base = ctxFront.texts.find((t) => t.text === '10m');
+  const label10Raised = ctxRaised.texts.find((t) => t.text === '10m');
+  assert.ok(label10Raised && label10Raised.y < label10Base.y, 'Increasing groundZOffset must move projected 2D ring upward');
+
+  // Gallery/compact mode with showLabels: false suppresses text while still drawing arcs
+  const ctxNoLbl = makeMockCtx();
+  const resNoLbl = M.drawProjectedRangeRingsOnCanvas(ctxNoLbl, 1600, 900, frontCam, {
+    radii: [10, 20],
+    groundZ: -1.73,
+    showLabels: false,
+    compact: true,
+  });
+  assert.strictEqual(resNoLbl.ringsDrawn, 2);
+  assert.strictEqual(resNoLbl.labelsDrawn, 0);
+  assert.strictEqual(ctxNoLbl.texts.length, 0);
+
+  // 3. projection2d_overlay.js integration: renders 2D rings even with 0 cuboids, reacts to toggle/radii/Z+, skips gallery labels
+  const makeEl = (tag, cls = '') => {
+    const el = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      className: cls,
+      textContent: '',
+      attributes: {},
+      style: {},
+      dataset: {},
+      children: [],
+      parentElement: null,
+      width: 1600,
+      height: 900,
+      _rect: { left: 0, top: 0, width: 320, height: 180 },
+      _ctx: null,
+      _ctxCalls: [],
+      classList: {
+        contains: (c) => el.className.split(/\s+/).includes(c),
+        add: (...cs) => cs.forEach((c) => { if (!el.classList.contains(c)) el.className = `${el.className} ${c}`.trim(); }),
+        remove: (...cs) => { el.className = el.className.split(/\s+/).filter((x) => x && !cs.includes(x)).join(' '); },
+        toggle: (c, f) => {
+          const want = f === undefined ? !el.classList.contains(c) : Boolean(f);
+          if (want) el.classList.add(c);
+          else el.classList.remove(c);
+        },
+      },
+      setAttribute(k, v) { el.attributes[k] = String(v); },
+      getAttribute(k) { return el.attributes[k]; },
+      append(...nodes) { nodes.forEach((n) => { if (n && typeof n === 'object') { n.parentElement = el; el.children.push(n); } }); },
+      appendChild(n) { el.append(n); return n; },
+      remove() {
+        if (el.parentElement) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+          el.parentElement = null;
+        }
+      },
+      closest(sel) {
+        let cur = el;
+        while (cur) {
+          if (sel.split(',').some((p) => cur.classList.contains(p.trim().replace(/^\./, '')))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      getBoundingClientRect() { return { ...el._rect }; },
+      getContext() {
+        if (!el._ctx) el._ctx = makeMockCtx();
+        el._ctxCalls = el._ctx.calls;
+        return el._ctx;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            const match = sel.split(',').some((s) => {
+              const t = s.trim();
+              if (t === '.cvat-context-image-header') return c.classList.contains('cvat-context-image-header');
+              if (t === '.cvat-context-image-wrapper') return c.classList.contains('cvat-context-image-wrapper');
+              if (t === '.cvat-context-image-gallery-item') return c.classList.contains('cvat-context-image-gallery-item');
+              if (t === 'canvas.cvat3dpro-proj2d-canvas') return c.tagName === 'CANVAS' && c.classList.contains('cvat3dpro-proj2d-canvas');
+              if (t.includes(':not(')) return c.tagName === 'CANVAS' && !c.classList.contains('cvat3dpro-proj2d-canvas') && !c.classList.contains('cvat-cuboid-projection-overlay');
+              return false;
+            });
+            if (match) out.push(c);
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  const mainCard = makeEl('div', 'cvat-context-image-wrapper');
+  const mainHdr = makeEl('div', 'cvat-context-image-header');
+  mainHdr.textContent = 'n008__CAM_FRONT__01.jpg';
+  const mainCvs = makeEl('canvas', 'cvat-context-canvas');
+  mainCard.append(mainHdr, mainCvs);
+
+  const galItem = makeEl('div', 'cvat-context-image-gallery-item');
+  const galHdr = makeEl('div', 'cvat-context-image-header');
+  galHdr.textContent = 'n008__CAM_BACK__01.jpg';
+  const galCvs = makeEl('canvas', 'cvat-context-canvas');
+  galItem.append(galHdr, galCvs);
+  body.append(mainCard, galItem);
+
+  let curSettings = M.sanitizeSettings({ auto360Fallback: true, showRangeRings2D: true, rangeRingRadii: [10, 20, 30, 50] });
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: () => 1,
+    document: {
+      body,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createElement: (t) => makeEl(t),
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      isCvatOnlineHost: () => true,
+      storageGet: async () => ({}),
+      storageSet: async () => true,
+      fetchLocalHttp: async () => ({ ok: false, status: 0 }),
+      get3DRuntime: () => ({ frameFilename: 'f001.pcd', relatedFiles: 6, activatedStateID: null, canvasInstance: {} }),
+      getSettings: () => curSettings,
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [],
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), sb);
+
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true);
+  const mainOv = mainCard.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  const galOv = galItem.querySelector('canvas.cvat3dpro-proj2d-canvas');
+  assert.ok(mainOv && mainOv._ctx.strokes.length >= 6, 'Main 360 card must draw 2D range rings even when frame has 0 cuboids');
+  assert.ok(mainOv._ctx.texts.some((t) => t.text === '10m'), 'Main 360 card must draw ring distance labels');
+  assert.ok(galOv && galOv._ctx.strokes.length >= 4 && galOv._ctx.texts.length === 0, 'Gallery card must draw rings cleanly without label clutter');
+
+  // Change radii -> syncIfDirty must detect change and redraw with new label
+  curSettings = M.sanitizeSettings({ ...curSettings, rangeRingRadii: [15, 25] });
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true, 'Changing rangeRingRadii must trigger 2D ring redraw');
+  assert.deepStrictEqual(mainOv._ctx.texts.slice(-2).map((t) => t.text), ['15m', '25m']);
+
+  // Change groundZOffset -> syncIfDirty detects change
+  curSettings = M.sanitizeSettings({ ...curSettings, rangeRingGroundZOffset: 0.45 });
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true, 'Changing rangeRingGroundZOffset must trigger 2D ring redraw');
+
+  // Disable showRangeRings2D -> syncIfDirty clears ring strokes cleanly
+  curSettings = M.sanitizeSettings({ ...curSettings, showRangeRings2D: false });
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true, 'Disabling showRangeRings2D must trigger redraw');
+  const afterDisableCalls = mainOv._ctx.calls.slice(mainOv._ctx.calls.map((c) => c[0]).lastIndexOf('clearRect'));
+  assert.strictEqual(afterDisableCalls.some((c) => c[0] === 'stroke' || c[0] === 'fillText'), false, 'No rings should draw when showRangeRings2D is false');
+
+  // 4. UI Panel Tab 2D wiring check
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  assert.ok(panelSrc.includes("'showRangeRings2D'") && panelSrc.includes('Vòng cự ly 2D'), 'Tab 2D must expose Vòng cự ly 2D checkbox');
+});
+
+runTest('camera_360_ground_zones_color_mapping_shader_hud_and_card_badges', () => {
+  // 1. Settings defaults & sanitization
+  assert.strictEqual(M.DEFAULT_SETTINGS.groundCameraZones, true);
+  assert.strictEqual(M.sanitizeSettings({ groundCameraZones: false }).groundCameraZones, false);
+  assert.strictEqual(M.sanitizeSettings({}).groundCameraZones, true);
+
+  // 2. nuScenes 6-cam zone sector builder & point classification (+Y Forward)
+  const nuscKeys = ['CAM_FRONT', 'CAM_FRONT_RIGHT', 'CAM_BACK_RIGHT', 'CAM_BACK', 'CAM_BACK_LEFT', 'CAM_FRONT_LEFT'];
+  const nuscCams = {};
+  nuscKeys.forEach((ck, i) => {
+    const spec = M.inferAuto360CameraSpec(ck, i, 6, nuscKeys);
+    nuscCams[ck.toLowerCase()] = M.buildAuto360CameraCalib(1600, 900, spec.azimuthDeg, spec.fovDeg, spec.pitchDeg, { pos: spec.pos });
+  });
+  const nuscZones = M.buildCameraGroundZones(nuscCams, 'cam_front');
+  assert.strictEqual(nuscZones.sectors.length, 6, 'nuScenes 6-cam must build 6 distinct ground sectors');
+  assert.strictEqual(nuscZones.boundaryAnglesRad.length, 6, 'nuScenes 6-cam must emit 6 cyclic boundary rays');
+  assert.strictEqual(nuscZones.byCamKey.cam_front.isActive, true);
+  assert.strictEqual(nuscZones.byCamKey.cam_front.shortLabel, 'FRONT');
+  assert.strictEqual(nuscZones.byCamKey.cam_back.isActive, false);
+  assert.strictEqual(nuscZones.byCamKey.cam_back.shortLabel, 'BACK');
+  assert.notStrictEqual(nuscZones.byCamKey.cam_front.color, nuscZones.byCamKey.cam_front_right.color);
+  assert.notStrictEqual(nuscZones.byCamKey.cam_front.color, nuscZones.byCamKey.cam_back.color);
+
+  // Forward point (0, +18) -> cam_front; Rear point (0, -18) -> cam_back; Front-right (+15, +12) -> cam_front_right
+  assert.strictEqual(M.classifyPointCameraZone(0, 18, nuscZones).sector.camKey, 'cam_front');
+  assert.strictEqual(M.classifyPointCameraZone(0, -18, nuscZones).sector.camKey, 'cam_back');
+  assert.strictEqual(M.classifyPointCameraZone(15, 12, nuscZones).sector.camKey, 'cam_front_right');
+  assert.strictEqual(M.classifyPointCameraZone(-15, -8, nuscZones).sector.camKey, 'cam_back_left');
+
+  // Coaxial VF 7-cam (cam01 wide + cam03 tele) deduplicates to 6 ground sectors while keeping both in byCamKey
+  const vfKeys = ['cam01', 'cam03', 'cam05', 'cam06', 'cam07', 'cam08', 'cam09'];
+  const vfCams = {};
+  vfKeys.forEach((ck, i) => {
+    const spec = M.inferAuto360CameraSpec(ck, i, 7, vfKeys);
+    vfCams[ck] = M.buildAuto360CameraCalib(1920, 1020, spec.azimuthDeg, spec.fovDeg, spec.pitchDeg, { pos: spec.pos });
+  });
+  const vfZones = M.buildCameraGroundZones(vfCams, 'cam03');
+  assert.strictEqual(vfZones.sectors.length, 6, 'Coaxial cam01 + cam03 should merge into 6 spatial sectors');
+  assert.strictEqual(vfZones.byCamKey.cam03.color, vfZones.byCamKey.cam01.color, 'Coaxial cameras must share exact zone color');
+  assert.strictEqual(vfZones.byCamKey.cam01.isActive, true, 'Selecting cam03 marks shared front sector active');
+
+  // 3. GPU ground shader packs camera zone uniforms when enabled and falls back cleanly when disabled
+  class MockAttr {
+    constructor(array, itemSize) {
+      this.array = array;
+      this.itemSize = itemSize;
+      this.count = Math.floor(array.length / itemSize);
+      this.needsUpdate = false;
+    }
+  }
+  class MockGeo {
+    constructor(posAttr = null, colAttr = null) {
+      this.attributes = {};
+      if (posAttr) this.attributes.position = posAttr;
+      if (colAttr) this.attributes.color = colAttr;
+    }
+    getAttribute(k) { return this.attributes[k] || null; }
+    setAttribute(k, v) { this.attributes[k] = v; }
+    computeBoundingSphere() {}
+    dispose() {}
+  }
+  class MockMat {
+    constructor(opts = {}) { Object.assign(this, opts); }
+    dispose() {}
+  }
+  class MockMesh {
+    constructor(geometry, material) {
+      this.geometry = geometry;
+      this.material = material;
+      this.position = { x: 0, y: 0, z: 0 };
+      this.userData = {};
+    }
+  }
+  const posList = [];
+  for (let gx = -20; gx <= 20; gx += 4) {
+    for (let gy = -20; gy <= 20; gy += 4) {
+      posList.push(gx, gy, -1.7);
+    }
+  }
+  const posArr = new Float32Array(posList);
+  const baseGeo = new MockGeo(new MockAttr(posArr, 3), new MockAttr(new Float32Array(posArr.length).fill(0.5), 3));
+  const pScene = {
+    isScene: true,
+    children: [{ isPoints: true, name: 'base', geometry: baseGeo, material: new MockMat({ size: 1 }) }],
+    add(x) { this.children.push(x); },
+    remove(x) { this.children = this.children.filter((c) => c !== x); },
+  };
+  let curZoneData = nuscZones;
+  const pfxSettings = M.sanitizeSettings({ showGroundPlane: true, groundCameraZones: true });
+  const pfxSb = {
+    window: null,
+    addEventListener: () => {},
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_PROJ2D__: { getCameraGroundZones: () => curZoneData },
+    __CVAT3DPRO_BRIDGE__: {
+      getSettings: () => pfxSettings,
+      get3DRuntime: () => ({ job: { id: 1 }, frameNumber: 0, canvasInstance: {} }),
+      findCanvas3DViewsAndObjects: () => ({
+        views: { perspective: { scene: pScene, camera: { isCamera: true } } },
+        cube: { perspective: new MockMesh(new MockGeo(), new MockMat()) },
+      }),
+      findPointsObjectsInScene: (sc) => sc.children.filter((c) => c.isPoints),
+      getCuboidsWithLiveTransforms: () => [],
+    },
+  };
+  pfxSb.window = pfxSb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'point_cloud_fx.js'), 'utf8'), pfxSb);
+
+  pfxSb.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  const gMesh = pScene.children.find((c) => c && c.name === 'cvat3dpro_ground_mesh');
+  assert.ok(gMesh, 'Ground mesh created with camera zone support');
+  const gShader = {
+    uniforms: {},
+    vertexShader: '#include <common>\n#include <begin_vertex>\n}',
+    fragmentShader: '#include <common>\n#include <color_fragment>\n}',
+  };
+  gMesh.material.onBeforeCompile(gShader);
+  assert.ok(gShader.fragmentShader.includes('uCamZonesOn') && gShader.fragmentShader.includes('uCamZoneGeom[8]') && gShader.fragmentShader.includes('uCamZoneCol[8]'));
+  assert.strictEqual(gShader.uniforms.uCamZonesOn.value, 1);
+  assert.strictEqual(gShader.uniforms.uCamZoneCount.value, 6);
+  const frontIdx = nuscZones.byCamKey.cam_front.sectorIndex;
+  assert.strictEqual(gShader.uniforms.uCamZoneCol.value[frontIdx * 4 + 3], 1, 'Active cam_front sector flag must be 1 in uniform buffer');
+
+  pfxSettings.groundCameraZones = false;
+  pfxSb.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  assert.strictEqual(gShader.uniforms.uCamZonesOn.value, 0, 'Disabling groundCameraZones must turn shader sectors off');
+  assert.strictEqual(gShader.uniforms.uCamZoneCount.value, 0);
+
+  // 4. projection2d_overlay.js card tagging + getCameraGroundZones() + overlay3d_hud.js 3D zone labels
+  const mkNode = (tag, cls = '') => {
+    const el = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      className: cls,
+      textContent: '',
+      attributes: {},
+      style: {
+        setProperty(k, v) { el.style[k] = v; },
+        removeProperty(k) { delete el.style[k]; },
+      },
+      dataset: {},
+      children: [],
+      parentElement: null,
+      offsetWidth: 640,
+      offsetHeight: 360,
+      offsetLeft: 0,
+      offsetTop: 0,
+      width: 1600,
+      height: 900,
+      _rect: { left: 0, top: 0, width: 640, height: 360 },
+      _ctxCalls: [],
+      classList: {
+        contains: (c) => el.className.split(/\s+/).includes(c),
+        add: (...cs) => cs.forEach((c) => { if (!el.classList.contains(c)) el.className = `${el.className} ${c}`.trim(); }),
+        remove: (...cs) => { el.className = el.className.split(/\s+/).filter((x) => x && !cs.includes(x)).join(' '); },
+        toggle: (c, f) => {
+          const want = f === undefined ? !el.classList.contains(c) : Boolean(f);
+          if (want) el.classList.add(c);
+          else el.classList.remove(c);
+        },
+      },
+      setAttribute(k, v) { el.attributes[k] = String(v); },
+      getAttribute(k) { return el.attributes[k]; },
+      append(...nodes) { nodes.forEach((n) => { if (n && typeof n === 'object') { n.parentElement = el; el.children.push(n); } }); },
+      appendChild(n) { el.append(n); return n; },
+      remove() {
+        if (el.parentElement) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+          el.parentElement = null;
+        }
+      },
+      closest(sel) {
+        let cur = el;
+        while (cur) {
+          if (sel.split(',').some((p) => cur.classList.contains(p.trim().replace(/^\./, '')))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      getBoundingClientRect() { return { ...el._rect }; },
+      getContext() {
+        const calls = el._ctxCalls;
+        return {
+          clearRect(...a) { calls.push(['clearRect', ...a]); },
+          setTransform() {},
+          save() {},
+          restore() {},
+          beginPath() {},
+          closePath() {},
+          moveTo() {},
+          lineTo() {},
+          quadraticCurveTo() {},
+          setLineDash() {},
+          stroke() { calls.push(['stroke']); },
+          fill() { calls.push(['fill']); },
+          strokeRect(...a) { calls.push(['strokeRect', ...a]); },
+          fillRect(...a) { calls.push(['fillRect', ...a]); },
+          fillText(...a) { calls.push(['fillText', ...a]); },
+          measureText(t) { return { width: String(t || '').length * 6 }; },
+        };
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            const match = sel.split(',').some((s) => {
+              const t = s.trim();
+              if (t.startsWith('.')) return c.classList.contains(t.slice(1));
+              if (t === 'canvas.cvat3dpro-proj2d-canvas') return c.tagName === 'CANVAS' && c.classList.contains('cvat3dpro-proj2d-canvas');
+              if (t === 'canvas.cvat3dpro-hud-canvas') return c.tagName === 'CANVAS' && c.classList.contains('cvat3dpro-hud-canvas');
+              if (t === 'canvas.cvat3dpro-hud-persp') return c.tagName === 'CANVAS' && c.classList.contains('cvat3dpro-hud-persp');
+              if (t.includes(':not(')) return c.tagName === 'CANVAS' && !c.classList.contains('cvat3dpro-proj2d-canvas') && !c.classList.contains('cvat-cuboid-projection-overlay');
+              return false;
+            });
+            if (match) out.push(c);
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+    };
+    return el;
+  };
+
+  const domBody = mkNode('body');
+  const cardFront = mkNode('div', 'cvat-context-image-wrapper');
+  const hdrFront = mkNode('div', 'cvat-context-image-header');
+  hdrFront.textContent = 'n008__CAM_FRONT__01.jpg';
+  cardFront.append(hdrFront, mkNode('canvas', 'cvat-context-canvas'));
+
+  const cardBack = mkNode('div', 'cvat-context-image-wrapper');
+  const hdrBack = mkNode('div', 'cvat-context-image-header');
+  hdrBack.textContent = 'n008__CAM_BACK__01.jpg';
+  cardBack.append(hdrBack, mkNode('canvas', 'cvat-context-canvas'));
+
+  const perspContainer = mkNode('div', 'cvat-canvas3d-perspective');
+  const perspWebgl = mkNode('canvas', 'persp-gl');
+  perspContainer.append(perspWebgl);
+  domBody.append(perspContainer, cardFront, cardBack);
+
+  const combSettings = M.sanitizeSettings({
+    showGroundPlane: true,
+    groundCameraZones: true,
+    auto360Fallback: true,
+    showRangeRings: false,
+    showDistanceToEgo: false,
+  });
+
+  // Bird's-eye orthographic view looking down onto Z=groundZ so FRONT/BACK both project inside 640x360
+  const viewMatArr = [
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1,
+  ];
+  const projMatArr = [
+    1 / 40, 0, 0, 0,
+    0, 1 / 40, 0, 0,
+    0, 0, -1 / 100, 0,
+    0, 0, 0, 1,
+  ];
+  let rafCb = null;
+  const combSb = {
+    window: null,
+    devicePixelRatio: 1,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getComputedStyle: () => ({ position: 'relative' }),
+    requestAnimationFrame: (fn) => { rafCb = fn; return 1; },
+    cancelAnimationFrame: () => {},
+    document: {
+      body: domBody,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createElement: (t) => mkNode(t),
+      querySelector: (s) => domBody.querySelector(s),
+      querySelectorAll: (s) => domBody.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      isCvatOnlineHost: () => true,
+      storageGet: async () => ({}),
+      storageSet: async () => true,
+      fetchLocalHttp: async () => ({ ok: false, status: 0 }),
+      get3DRuntime: () => ({ frameFilename: 'f001.pcd', relatedFiles: 2, activatedStateID: null, canvasInstance: {} }),
+      getSettings: () => combSettings,
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: true, hasRangeRings: true }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [],
+      findCanvas3DViewsAndObjects: () => ({
+        views: {
+          perspective: {
+            scene: pScene,
+            renderer: { domElement: perspWebgl },
+            camera: {
+              matrixWorldInverse: { elements: viewMatArr },
+              projectionMatrix: { elements: projMatArr },
+            },
+          },
+        },
+      }),
+      findPointsObjectsInScene: (sc) => sc.children.filter((c) => c.isPoints),
+    },
+  };
+  combSb.window = combSb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), combSb);
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'overlay3d_hud.js'), 'utf8'), combSb);
+
+  combSb.__CVAT3DPRO_PROJ2D__.startProjection2D({});
+  combSb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  const exposedZones = combSb.__CVAT3DPRO_PROJ2D__.getCameraGroundZones();
+  assert.ok(exposedZones && exposedZones.sectors.length >= 2, 'projection2d_overlay must expose built camera ground zones');
+  assert.ok(cardFront.classList.contains('cvat3dpro-cam-zone-tagged'), 'Front card must carry zone tag class');
+  assert.strictEqual(cardFront.style['--c3p-zone-color'], exposedZones.byCamKey.cam_front.color);
+  const frontPill = cardFront.querySelector('.cvat3dpro-cam-zone-pill');
+  const frontPillTxt = frontPill && frontPill.querySelector('.cvat3dpro-cam-zone-txt');
+  assert.ok(frontPill && frontPillTxt && frontPillTxt.textContent === 'FRONT', 'Front card must display matching FRONT pill');
+
+  // Render 3D HUD frame and verify 3D ground camera zone labels are drawn
+  combSb.__CVAT3DPRO_HUD__.startOverlay3DHud({});
+  assert.ok(typeof rafCb === 'function');
+  rafCb();
+  const hudPersp = perspContainer.querySelector('canvas.cvat3dpro-hud-persp');
+  assert.ok(hudPersp && hudPersp._ctxCalls.some((c) => c[0] === 'fillText' && c[1] === 'FRONT'), '3D HUD must draw FRONT zone label on ground plane');
+
+  // Toggle groundCameraZones off -> pills and classes clear cleanly
+  combSettings.groundCameraZones = false;
+  assert.strictEqual(combSb.__CVAT3DPRO_PROJ2D__.syncIfDirty({}), true);
+  assert.strictEqual(cardFront.classList.contains('cvat3dpro-cam-zone-tagged'), false);
+  assert.strictEqual(cardFront.querySelector('.cvat3dpro-cam-zone-pill'), null);
+
+  // 5. UI panel & CSS wiring checks
+  const panelUiSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const cssUiSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
+  assert.ok(panelUiSrc.includes('ground-cam-zones-toggle') && panelUiSrc.includes('ground-cam-zones-chk') && panelUiSrc.includes('groundCameraZones'));
+  assert.ok(cssUiSrc.includes('.cvat3dpro-cam-zone-tagged') && cssUiSrc.includes('.cvat3dpro-cam-zone-pill'));
+});
+
+runTest('per_camera_yaw_2deg_nudge_and_direct_numeric_input', () => {
+  const makeEl = (tag = 'div', cls = '') => {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      className: cls,
+      textContent: '',
+      value: '',
+      attributes: {},
+      style: { setProperty(k, v) { el.style[k] = v; }, removeProperty(k) { delete el.style[k]; } },
+      dataset: {},
+      children: [],
+      parentElement: null,
+      width: 1600,
+      height: 900,
+      _rect: { left: 0, top: 0, width: 320, height: 180 },
+      _listeners: {},
+      _ctxCalls: [],
+      blurred: false,
+      blur() { el.blurred = true; },
+      classList: {
+        contains: (c) => el.className.split(/\s+/).includes(c),
+        add: (...cs) => cs.forEach((c) => { if (!el.classList.contains(c)) el.className = `${el.className} ${c}`.trim(); }),
+        remove: (...cs) => { el.className = el.className.split(/\s+/).filter((x) => x && !cs.includes(x)).join(' '); },
+        toggle: (c, f) => {
+          const want = f === undefined ? !el.classList.contains(c) : Boolean(f);
+          if (want) el.classList.add(c);
+          else el.classList.remove(c);
+        },
+      },
+      setAttribute(k, v) { el.attributes[k] = String(v); },
+      getAttribute(k) { return el.attributes[k]; },
+      append(...nodes) { nodes.forEach((n) => { if (n && typeof n === 'object') { n.parentElement = el; el.children.push(n); } }); },
+      appendChild(n) { el.append(n); return n; },
+      remove() {
+        if (el.parentElement) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+          el.parentElement = null;
+        }
+      },
+      closest(sel) {
+        let cur = el;
+        while (cur) {
+          if (sel.split(',').some((p) => cur.classList.contains(p.trim().replace(/^\./, '')))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      getBoundingClientRect() { return { ...el._rect }; },
+      getContext() {
+        return {
+          clearRect() {}, save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+          setLineDash() {}, stroke() {}, fill() {}, strokeRect() {}, fillRect() {}, fillText() {},
+          measureText: (t) => ({ width: String(t || '').length * 6 }),
+        };
+      },
+      addEventListener(type, fn) {
+        el._listeners[type] = el._listeners[type] || [];
+        el._listeners[type].push(fn);
+      },
+      removeEventListener() {},
+      dispatch(type, ev = {}) {
+        (el._listeners[type] || []).forEach((fn) => fn(ev));
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            const match = sel.split(',').some((s) => {
+              const t = s.trim();
+              if (t.startsWith('.')) return c.classList.contains(t.slice(1));
+              if (t === 'canvas.cvat3dpro-proj2d-canvas') return c.tagName === 'CANVAS' && c.classList.contains('cvat3dpro-proj2d-canvas');
+              if (t.includes(':not(')) return c.tagName === 'CANVAS' && !c.classList.contains('cvat3dpro-proj2d-canvas') && !c.classList.contains('cvat-cuboid-projection-overlay');
+              return false;
+            });
+            if (match) out.push(c);
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  const card = makeEl('div', 'cvat-context-image-wrapper');
+  const hdr = makeEl('div', 'cvat-context-image-header');
+  hdr.textContent = 'n008__CAM_FRONT__01.jpg';
+  const origCvs = makeEl('canvas', 'cvat-context-canvas');
+  card.append(hdr, origCvs);
+  body.appendChild(card);
+
+  let curSettings = M.sanitizeSettings({ auto360Fallback: true });
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: () => 1,
+    document: {
+      body,
+      activeElement: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createElement: (t) => makeEl(t),
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      isCvatOnlineHost: () => true,
+      storageGet: async () => ({}),
+      storageSet: async () => true,
+      fetchLocalHttp: async () => ({ ok: false, status: 0 }),
+      get3DRuntime: () => ({ frameFilename: 'f001.pcd', relatedFiles: 6, activatedStateID: null, canvasInstance: {} }),
+      getSettings: () => curSettings,
+      updateSettings: (patch) => {
+        curSettings = M.sanitizeSettings({ ...curSettings, ...patch });
+        sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+      },
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [],
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), sb);
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+
+  const nudges = hdr.querySelectorAll('.cvat3dpro-proj-nudge');
+  const yawInput = hdr.querySelector('.cvat3dpro-proj-yaw-input');
+  assert.strictEqual(nudges.length, 2);
+  assert.ok(yawInput, 'Compact numeric Yaw input must be rendered between ◀ and ▶');
+  assert.strictEqual(yawInput.value, '0');
+
+  // Default click steps +-2 deg
+  let stopped = 0;
+  nudges[1].dispatch('click', { shiftKey: false, altKey: false, stopPropagation() { stopped++; } });
+  assert.strictEqual(curSettings.auto360CamOffsets.cam_front.yaw, 2, 'Right nudge must increment by +2°');
+  assert.strictEqual(yawInput.value, '2');
+  assert.ok(yawInput.classList.contains('is-offset'));
+
+  nudges[0].dispatch('click', { shiftKey: true, altKey: false, stopPropagation() {} });
+  assert.strictEqual(curSettings.auto360CamOffsets.cam_front.yaw, 1.5, 'Shift+Left nudge must decrement by -0.5°');
+  assert.strictEqual(yawInput.value, '1.5');
+
+  nudges[1].dispatch('click', { shiftKey: false, altKey: true, stopPropagation() {} });
+  assert.strictEqual(curSettings.auto360CamOffsets.cam_front.yaw, 11.5, 'Alt+Right nudge must increment by +10°');
+
+  // Direct numeric input + keydown propagation guard
+  let keyStopped = false;
+  let enterPrevented = false;
+  yawInput.value = '-4.5';
+  yawInput.dispatch('input', {});
+  assert.strictEqual(curSettings.auto360CamOffsets.cam_front.yaw, -4.5, 'Live decimal input must update cam_front yaw immediately');
+  yawInput.dispatch('keydown', { key: 'Enter', stopPropagation() { keyStopped = true; }, preventDefault() { enterPrevented = true; } });
+  assert.strictEqual(keyStopped, true, 'Keydown inside yaw input must not leak to CVAT shortcuts');
+  assert.strictEqual(enterPrevented, true);
+  assert.strictEqual(yawInput.blurred, true);
+
+  // Double-click resets per-camera yaw to 0 and cleans empty entry
+  yawInput.dispatch('dblclick', { stopPropagation() {} });
+  assert.strictEqual(curSettings.auto360CamOffsets.cam_front, undefined, 'Resetting to 0° must clean empty offset entry');
+  assert.strictEqual(yawInput.value, '0');
+  assert.strictEqual(yawInput.classList.contains('is-offset'), false);
+
+  // Set non-zero offset on cam_front, then switch card to cam_back -> input reflects cam_back (0), switch back -> shows saved cam_front yaw
+  yawInput.value = '6';
+  yawInput.dispatch('change', {});
+  assert.strictEqual(curSettings.auto360CamOffsets.cam_front.yaw, 6);
+  hdr.textContent = 'n008__CAM_BACK__01.jpg';
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.strictEqual(yawInput.value, '0', 'Switching card camera must display new camera offset (0)');
+  hdr.textContent = 'n008__CAM_FRONT__01.jpg';
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.strictEqual(yawInput.value, '6', 'Switching back must restore cam_front saved offset');
+
+  const cssSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
+  assert.ok(cssSrc.includes('.cvat3dpro-proj-yaw-input') && cssSrc.includes('.cvat3dpro-proj-controls.is-auto .cvat3dpro-proj-yaw-input'));
+});
+
+runTest('draggable_perspective_action_dock_with_persistence_and_reset', () => {
+  const makeEl = (tag = 'div') => {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      className: '',
+      textContent: '',
+      attributes: {},
+      style: {},
+      dataset: {},
+      children: [],
+      parentElement: null,
+      offsetWidth: 0,
+      offsetHeight: 0,
+      offsetTop: 0,
+      _rect: { left: 0, top: 0, width: 0, height: 0 },
+      _listeners: {},
+      classList: {
+        contains: (c) => el.className.split(/\s+/).includes(c),
+        add: (...cs) => cs.forEach((c) => { if (!el.classList.contains(c)) el.className = `${el.className} ${c}`.trim(); }),
+        remove: (...cs) => { el.className = el.className.split(/\s+/).filter((x) => x && !cs.includes(x)).join(' '); },
+        toggle: (c, f) => {
+          const want = f === undefined ? !el.classList.contains(c) : Boolean(f);
+          if (want) el.classList.add(c);
+          else el.classList.remove(c);
+        },
+      },
+      setAttribute(k, v) { el.attributes[k] = String(v); },
+      append(...nodes) { nodes.forEach((n) => { if (n && typeof n === 'object') { n.parentElement = el; el.children.push(n); } }); },
+      appendChild(n) { el.append(n); return n; },
+      replaceChildren(...nodes) { el.children = []; el.append(...nodes); },
+      replaceWith(next) {
+        const p = el.parentElement;
+        if (!p) return;
+        const idx = p.children.indexOf(el);
+        if (idx >= 0) {
+          next.parentElement = p;
+          p.children[idx] = next;
+          el.parentElement = null;
+        }
+      },
+      remove() {
+        if (el.parentElement) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+          el.parentElement = null;
+        }
+      },
+      closest() { return null; },
+      getBoundingClientRect() {
+        if ((el.className || '').includes('cvat3dpro-dock')) {
+          const lx = parseFloat(el.style.left);
+          const ty = parseFloat(el.style.top);
+          return {
+            left: Number.isFinite(lx) ? lx : 250,
+            top: Number.isFinite(ty) ? ty : 40,
+            width: 400,
+            height: 30,
+          };
+        }
+        return { ...el._rect };
+      },
+      addEventListener(type, fn) {
+        el._listeners[type] = el._listeners[type] || [];
+        el._listeners[type].push(fn);
+      },
+      dispatch(type, ev = {}) {
+        (el._listeners[type] || []).forEach((fn) => fn(ev));
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            const match = sel.split(',').some((s) => {
+              const t = s.trim();
+              if (t === '.cvat3dpro-dock') return (c.className || '').split(/\s+/).includes('cvat3dpro-dock');
+              if (t.startsWith('.')) return c.classList.contains(t.slice(1));
+              return false;
+            });
+            if (match) out.push(c);
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  const persp = makeEl('div');
+  persp.className = 'cvat-canvas3d-perspective';
+  persp._rect = { left: 0, top: 0, width: 900, height: 600 };
+  persp.offsetWidth = 900;
+  persp.offsetHeight = 600;
+  body.appendChild(persp);
+
+  const memLS = {};
+  const winListeners = {};
+  const sb = {
+    window: null,
+    localStorage: {
+      getItem: (k) => (k in memLS ? memLS[k] : null),
+      setItem: (k, v) => { memLS[k] = String(v); },
+      removeItem: (k) => { delete memLS[k]; },
+    },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener(t, fn) {
+      winListeners[t] = winListeners[t] || [];
+      winListeners[t].push(fn);
+    },
+    removeEventListener(t, fn) {
+      if (winListeners[t]) winListeners[t] = winListeners[t].filter((f) => f !== fn);
+    },
+    dispatchWin(t, ev = {}) {
+      (winListeners[t] || []).forEach((fn) => fn(ev));
+    },
+    getComputedStyle: () => ({ position: 'relative' }),
+    document: {
+      body,
+      activeElement: null,
+      createElement: (t) => makeEl(t),
+      querySelector: (s) => (s === '.cvat-canvas3d-perspective' ? persp : body.querySelector(s)),
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      getSettings: () => M.sanitizeSettings({}),
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8'), sb);
+  sb.__CVAT3DPRO_UI__.startUIPanel({});
+
+  const dock = persp.querySelector('.cvat3dpro-dock');
+  const handle = dock && dock.querySelector('.cvat3dpro-dock-drag-handle');
+  assert.ok(dock && handle, 'Expanded dock must include drag handle ⋮⋮');
+  assert.strictEqual(dock.style.top, '40px');
+  assert.strictEqual(dock.style.left, '');
+
+  // Drag handle down-right by (+120, +180) from initial (250, 40) -> expects (370, 220)
+  handle.dispatch('pointerdown', { button: 0, clientX: 255, clientY: 50, preventDefault() {}, stopPropagation() {} });
+  assert.ok(dock.classList.contains('is-dragging'));
+  sb.dispatchWin('pointermove', { clientX: 375, clientY: 230, preventDefault() {} });
+  assert.strictEqual(dock.style.left, '370px');
+  assert.strictEqual(dock.style.top, '220px');
+  assert.strictEqual(dock.style.transform, 'none');
+  sb.dispatchWin('pointerup', {});
+  assert.strictEqual(dock.classList.contains('is-dragging'), false);
+  assert.deepStrictEqual(JSON.parse(memLS.cvat3dpro_dock_pos), { x: 370, y: 220 });
+
+  // Position persists across full dock re-sync
+  sb.__CVAT3DPRO_UI__.syncPerspectiveDock();
+  const dockAfterSync = persp.querySelector('.cvat3dpro-dock');
+  assert.strictEqual(dockAfterSync.style.left, '370px');
+  assert.strictEqual(dockAfterSync.style.top, '220px');
+
+  // Out-of-bounds drag clamps within perspective canvas (maxX = 900 - 400 - 8 = 492, maxY = 600 - 30 - 8 = 562)
+  const handleAfter = dockAfterSync.querySelector('.cvat3dpro-dock-drag-handle');
+  handleAfter.dispatch('pointerdown', { button: 0, clientX: 375, clientY: 230, preventDefault() {}, stopPropagation() {} });
+  sb.dispatchWin('pointermove', { clientX: 1200, clientY: 999, preventDefault() {} });
+  sb.dispatchWin('pointerup', {});
+  assert.deepStrictEqual(JSON.parse(memLS.cvat3dpro_dock_pos), { x: 492, y: 562 });
+
+  // Double-click drag handle resets back to top-center
+  handleAfter.dispatch('dblclick', { stopPropagation() {} });
+  assert.strictEqual(memLS.cvat3dpro_dock_pos, undefined);
+  assert.strictEqual(dockAfterSync.style.left, '');
+  assert.strictEqual(dockAfterSync.style.transform, '');
+  assert.strictEqual(dockAfterSync.style.top, '40px');
+
+  const cssUi = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
+  assert.ok(cssUi.includes('.cvat3dpro-dock-drag-handle') && cssUi.includes('.cvat3dpro-dock.is-dragging'));
 });
 
 await Promise.all(pendingTests);

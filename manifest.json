@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CVAT 3D Pro",
-  "version": "2.1.0",
-  "description": "Precision 3D Point Cloud cuboid annotation suite for CVAT: anti-flicker GPU shader, local ground surface, sunken detector, ortho axis-locked gizmos & 3D-to-2D projection.",
+  "version": "2.3.0",
+  "description": "Precision 3D Point Cloud cuboid annotation suite for CVAT: anti-flicker GPU shader, camera-zoned ground surface, 3D-to-2D projection with 2D range rings, draggable action dock & work-time analytics.",
   "permissions": [
     "storage"
   ],
@@ -56,6 +56,7 @@
       "js": [
         "page/shared_math.js",
         "page/cvat_bridge.js",
+        "page/activity_logger.js",
         "page/cuboid_fx.js",
         "page/point_cloud_fx.js",
         "page/smart_tools.js",

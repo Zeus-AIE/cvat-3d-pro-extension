@@ -10,10 +10,13 @@
   const B = window.__CVAT3DPRO_BRIDGE__;
   if (!M || !B) return;
 
+  const QA_DISMISSED_STORAGE_KEY = 'cvat3dpro_qa_dismissed_v1';
   let activeStore = null;
   let copiedDims = null; // [l, w, h]
   let qaCursor = -1;
   let lastQaTargetId = null;
+  let lastQaIssueObj = null;
+  let lastQaItem = null;
   let lastQaUntilMs = 0;
   let lastToastMsg = '';
   let lastToastKind = 'info'; // 'info' | 'ok' | 'warn'
@@ -22,12 +25,143 @@
   let trackedFrameNum = null;
   const knownClientIDs = new Set();
   const orientingIds = new Set();
+  let inMemoryDismissedGeoMap = {};
+
+  function getCurrentJobKey(rt) {
+    if (!rt || !rt.job) return 'job:0';
+    return `${rt.job.taskId || 0}:${rt.job.id || 0}`;
+  }
+
+  function makeGeoDismissKey(frameNumber, clientID, tag) {
+    return `${Number(frameNumber) || 0}|${clientID}|${String(tag || '')}`;
+  }
+
+  function loadDismissedGeoStore() {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const raw = window.localStorage.getItem(QA_DISMISSED_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            inMemoryDismissedGeoMap = parsed;
+            return parsed;
+          }
+        }
+      }
+    } catch {
+      // fall through to in-memory map
+    }
+    return inMemoryDismissedGeoMap;
+  }
+
+  function saveDismissedGeoStore(mapObj) {
+    const clean = {};
+    const entries = Object.entries(mapObj || {}).slice(-30);
+    for (const [jk, arr] of entries) {
+      if (Array.isArray(arr) && arr.length) {
+        clean[jk] = Array.from(new Set(arr.map(String))).slice(-500);
+      }
+    }
+    inMemoryDismissedGeoMap = clean;
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(QA_DISMISSED_STORAGE_KEY, JSON.stringify(clean));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function getDismissedSetForJob(jobKey) {
+    const storeMap = loadDismissedGeoStore();
+    return new Set(Array.isArray(storeMap[jobKey]) ? storeMap[jobKey] : []);
+  }
+
+  function dismissGeoIssue(jobKey, frameNumber, clientID, tag) {
+    const storeMap = { ...loadDismissedGeoStore() };
+    const list = Array.isArray(storeMap[jobKey]) ? [...storeMap[jobKey]] : [];
+    const dk = makeGeoDismissKey(frameNumber, clientID, tag);
+    if (!list.includes(dk)) list.push(dk);
+    storeMap[jobKey] = list;
+    saveDismissedGeoStore(storeMap);
+    return dk;
+  }
+
+  function getDismissedQACount(frameOnly = false) {
+    if (!activeStore) return 0;
+    const rt = B.get3DRuntime(activeStore);
+    if (!rt) return 0;
+    const jobKey = getCurrentJobKey(rt);
+    const dismissedSet = getDismissedSetForJob(jobKey);
+    if (!frameOnly) return dismissedSet.size;
+    const prefix = `${Number(rt.frameNumber) || 0}|`;
+    let cnt = 0;
+    for (const dk of dismissedSet) {
+      if (dk.startsWith(prefix)) cnt++;
+    }
+    return cnt;
+  }
+
+  function restoreDismissedQAIssues(frameOnly = false) {
+    if (!activeStore) return 0;
+    const rt = B.get3DRuntime(activeStore);
+    if (!rt) return 0;
+    const jobKey = getCurrentJobKey(rt);
+    const storeMap = { ...loadDismissedGeoStore() };
+    const prev = Array.isArray(storeMap[jobKey]) ? storeMap[jobKey] : [];
+    if (!prev.length) {
+      setToast('Không có lỗi QA hình học nào đã tắt để khôi phục', 'info', 2800);
+      return 0;
+    }
+    let restoredCount = 0;
+    if (frameOnly) {
+      const prefix = `${Number(rt.frameNumber) || 0}|`;
+      const kept = prev.filter((k) => !String(k).startsWith(prefix));
+      restoredCount = prev.length - kept.length;
+      if (kept.length) storeMap[jobKey] = kept;
+      else delete storeMap[jobKey];
+    } else {
+      restoredCount = prev.length;
+      delete storeMap[jobKey];
+    }
+    saveDismissedGeoStore(storeMap);
+    if (restoredCount > 0) {
+      logSmartAction('tool_qa_restore', { restoredCount, frameOnly: Boolean(frameOnly) });
+      setToast(`↺ Đã khôi phục ${restoredCount} lỗi QA hình học đã tắt`, 'ok', 3400);
+    } else {
+      setToast('Không có lỗi QA hình học đã tắt trên frame này', 'info', 2800);
+    }
+    emitQaBadgeUpdate();
+    return restoredCount;
+  }
+
+  function emitQaBadgeUpdate() {
+    try {
+      window.dispatchEvent(new CustomEvent('cvat3dpro:qa-badge-update'));
+    } catch {
+      // ignore in headless test contexts without EventTarget
+    }
+  }
+
+  function logSmartAction(type, details = {}, markIds = []) {
+    const logger = window.__CVAT3DPRO_LOGGER__;
+    if (!logger) return;
+    if (Array.isArray(markIds) && typeof logger.markToolTarget === 'function') {
+      for (const cid of markIds) {
+        if (cid !== null && cid !== undefined) logger.markToolTarget(cid);
+      }
+    }
+    if (typeof logger.logAction === 'function') {
+      logger.logAction(type, 'tool', details);
+    }
+  }
 
   function setToast(msg, kind = 'info', durationMs = 3800) {
     lastToastMsg = msg;
     lastToastKind = kind;
     lastToastUntilMs = Date.now() + durationMs;
     window.dispatchEvent(new CustomEvent('cvat3dpro:toast', { detail: { msg, kind } }));
+    emitQaBadgeUpdate();
   }
 
   function getToastState() {
@@ -97,6 +231,11 @@
       return false;
     }
 
+    logSmartAction('tool_fit', {
+      clientID: st.clientID,
+      label: (st.label && st.label.name) || '',
+      inlierCount: res.inlierCount,
+    }, [st.clientID]);
     await B.updateCuboidPoints(activeStore, st, res.points);
     if (window.__CVAT3DPRO_PROJ2D__) {
       if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
@@ -130,12 +269,18 @@
     }
     const nextPoints = [...basePts];
     nextPoints[5] = res.yawRad;
+    const degDelta = (res.deltaRad * 180) / Math.PI;
+    logSmartAction('tool_yaw_align', {
+      clientID: st.clientID,
+      label: (st.label && st.label.name) || '',
+      deltaDeg: Math.round(degDelta * 10) / 10,
+      pointCount: res.pointCount,
+    }, [st.clientID]);
     await B.updateCuboidPoints(activeStore, st, nextPoints);
     if (window.__CVAT3DPRO_PROJ2D__) {
       if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
       else window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
     }
-    const degDelta = (res.deltaRad * 180) / Math.PI;
     setToast(`⌖ Yaw aligned: ${degDelta >= 0 ? '+' : ''}${degDelta.toFixed(1)}° (${res.pointCount} pts)`, 'ok');
     return true;
   }
@@ -219,6 +364,11 @@
     }
 
     let saved = 0;
+    const updatedIds = updates.map((u) => u.stateObj.clientID);
+    const logger = window.__CVAT3DPRO_LOGGER__;
+    if (logger && typeof logger.markToolTarget === 'function') {
+      updatedIds.forEach((cid) => logger.markToolTarget(cid));
+    }
     if (updates.length > 1 && typeof B.updateCuboidsPointsBatch === 'function') {
       saved = await B.updateCuboidsPointsBatch(activeStore, updates);
     } else {
@@ -232,6 +382,12 @@
     }
 
     if (saved > 0) {
+      logSmartAction('tool_l_corner', {
+        clientID: updates.length === 1 ? updates[0].stateObj.clientID : null,
+        label: updates.length === 1 && updates[0].stateObj.label ? updates[0].stateObj.label.name : '',
+        allOnFrame: Boolean(allOnFrame),
+        count: saved,
+      });
       if (updates.length === 1 && lastSnap) {
         const yawSign = lastSnap.deltaYawDeg >= 0 ? '+' : '';
         const modeTxt = lastSnap.mode === 'bumper' ? 'mặt đầu/đuôi' : (lastSnap.mode === 'side' ? 'mặt hông' : 'góc L');
@@ -297,10 +453,22 @@
       return 0;
     }
 
+    const logger = window.__CVAT3DPRO_LOGGER__;
+    if (logger && typeof logger.markToolTarget === 'function') {
+      pendingUpdates.forEach((u) => logger.markToolTarget(u.stateObj.clientID));
+    }
     const changed = typeof B.updateCuboidsPointsBatch === 'function'
       ? await B.updateCuboidsPointsBatch(activeStore, pendingUpdates)
       : 0;
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    if (changed > 0) {
+      logSmartAction('tool_apply_prior', {
+        clientID: changed === 1 ? pendingUpdates[0].stateObj.clientID : null,
+        label: changed === 1 ? pendingUpdates[0].labelName : '',
+        allOnFrame: Boolean(allOnFrame),
+        count: changed,
+      });
+    }
     if (changed === 1) {
       const u = pendingUpdates[0];
       const [, , , , , , l, w, h] = u.nextPoints;
@@ -323,6 +491,11 @@
     }
     const livePts = getLivePointsForState(rt, st);
     copiedDims = [Math.abs(livePts[6]), Math.abs(livePts[7]), Math.abs(livePts[8])];
+    logSmartAction('tool_copy_dims', {
+      clientID: st.clientID,
+      label: (st.label && st.label.name) || '',
+      dims: copiedDims.map((n) => Math.round(n * 100) / 100),
+    });
     setToast(`◫ Copied ${copiedDims.map((n) => n.toFixed(2)).join('×')}m (Alt+V để dán)`, 'ok');
     return true;
   }
@@ -349,6 +522,11 @@
         }).points
       : next;
 
+    logSmartAction('tool_paste_dims', {
+      clientID: st.clientID,
+      label: (st.label && st.label.name) || '',
+      dims: copiedDims.map((n) => Math.round(n * 100) / 100),
+    }, [st.clientID]);
     await B.updateCuboidPoints(activeStore, st, finalPts);
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
     setToast(`◫ Pasted ${copiedDims.map((n) => n.toFixed(2)).join('×')}m`, 'ok');
@@ -388,6 +566,12 @@
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
 
     if (res && res.ok) {
+      logSmartAction('tool_sync_track', {
+        clientID: res.clientID,
+        label: res.label,
+        updatedKeyframes: res.updatedKeyframes,
+        totalKeyframes: res.totalKeyframes,
+      }, [res.clientID]);
       const dimsStr = res.dims.map((n) => n.toFixed(2)).join('×');
       if (res.updatedKeyframes > 0) {
         setToast(
@@ -417,19 +601,140 @@
     return res;
   }
 
-  function scanCurrentFrameIssues() {
-    if (!activeStore) return [];
+  function matchCvatIssueToCuboid(issue, cuboids) {
+    if (!issue || !Array.isArray(cuboids) || !cuboids.length) return null;
+    const firstMsg = (issue.comments && issue.comments[0] && issue.comments[0].message) || '';
+    const idMatch = String(firstMsg).match(/ID:#(\d+)/);
+    if (idMatch) {
+      const parsedId = Number.parseInt(idMatch[1], 10);
+      const byServerId = cuboids.find(
+        (c) => c && (c.serverID === parsedId || (c.stateRef && c.stateRef.serverID === parsedId)),
+      );
+      if (byServerId) return byServerId;
+    }
+    if (Array.isArray(issue.position) && issue.position.length >= 2) {
+      const px = Number(issue.position[0]);
+      const py = Number(issue.position[1]);
+      if (Number.isFinite(px) && Number.isFinite(py)) {
+        let best = null;
+        let bestDist = 3.0;
+        for (const c of cuboids) {
+          if (!c || !Array.isArray(c.points) || c.points.length < 3) continue;
+          const d = Math.hypot(c.points[0] - px, c.points[1] - py);
+          if (d < bestDist) {
+            bestDist = d;
+            best = c;
+          }
+        }
+        if (best) return best;
+      }
+    }
+    return null;
+  }
+
+  function formatCvatIssueDetail(rawMsg) {
+    return String(rawMsg || '')
+      .replace(/^\[SelfCheck\]\[[^\]]+\]\s*/i, '')
+      .replace(/\s*\|\s*ID:#\d+\s*/g, ' ')
+      .trim();
+  }
+
+  function collectFrameCvatIssues(rt, cuboids) {
+    if (!activeStore || typeof B.getOpenCvatIssues !== 'function') return [];
+    const { frameOpen } = B.getOpenCvatIssues(activeStore);
+    if (!Array.isArray(frameOpen) || !frameOpen.length) return [];
+    const out = [];
+    for (const iss of frameOpen) {
+      if (!iss || iss.resolved) continue;
+      const rawMsg = (iss.comments && iss.comments[0] && iss.comments[0].message) || `Issue #${iss.id || '?'}`;
+      const matched = matchCvatIssueToCuboid(iss, cuboids);
+      const isHigh = /ƯU TIÊN|length < width|ngoài khoảng|lơ lửng|chìm|rất ít điểm/i.test(rawMsg);
+      out.push({
+        source: 'cvat',
+        issueId: iss.id,
+        cvatIssue: iss,
+        clientID: matched ? matched.clientID : null,
+        label: matched ? matched.label : 'Issue',
+        tag: isHigh ? 'ISSUE!' : 'ISSUE',
+        severity: isHigh ? 120 : 100,
+        detail: formatCvatIssueDetail(rawMsg) || `Issue #${iss.id}`,
+        orphaned: !matched,
+      });
+    }
+    out.sort((a, b) => b.severity - a.severity || (Number(a.issueId) || 0) - (Number(b.issueId) || 0));
+    return out;
+  }
+
+  function scanCurrentFrameIssuesBreakdown() {
+    if (!activeStore) return { unified: [], cvatItems: [], geoItems: [] };
     const rt = B.get3DRuntime(activeStore);
-    if (!rt) return [];
+    if (!rt) return { unified: [], cvatItems: [], geoItems: [] };
     const { positions, rawGroundZ, zOffset, settings } = getPositionsAndGround(rt);
     const cuboids = B.getCuboidsWithLiveTransforms(activeStore, rt.canvasInstance).filter((c) => !c.isLive);
-    return M.scanFrameQualityIssues(
+    const cvatItems = collectFrameCvatIssues(rt, cuboids);
+    const coveredIds = new Set(
+      cvatItems
+        .map((item) => item.clientID)
+        .filter((cid) => cid !== null && cid !== undefined),
+    );
+    const rawGeo = M.scanFrameQualityIssues(
       cuboids,
       positions,
       rawGroundZ,
       Number(settings.highlightOutOfRangeM) || 50,
       { groundZOffset: zOffset },
     );
+    const dismissedSet = getDismissedSetForJob(getCurrentJobKey(rt));
+    const geoItems = rawGeo.filter(
+      (item) => !coveredIds.has(item.clientID) && !dismissedSet.has(makeGeoDismissKey(rt.frameNumber, item.clientID, item.tag)),
+    );
+    return {
+      unified: [...cvatItems, ...geoItems],
+      cvatItems,
+      geoItems,
+    };
+  }
+
+  function scanCurrentFrameIssues() {
+    return scanCurrentFrameIssuesBreakdown().unified;
+  }
+
+  function getQAIssueSummary() {
+    if (!activeStore) {
+      return {
+        frameCount: 0,
+        frameCvatCount: 0,
+        frameGeoCount: 0,
+        jobCvatOpenCount: 0,
+        otherFrameCvatCount: 0,
+        dismissedFrameCount: 0,
+        dismissedJobCount: 0,
+      };
+    }
+    const rt = B.get3DRuntime(activeStore);
+    const { unified, cvatItems, geoItems } = scanCurrentFrameIssuesBreakdown();
+    const cvatInfo = typeof B.getOpenCvatIssues === 'function'
+      ? B.getOpenCvatIssues(activeStore)
+      : { frameOpen: [], allOpen: [] };
+    const jobCvatOpenCount = Array.isArray(cvatInfo.allOpen) ? cvatInfo.allOpen.length : 0;
+    const frameCvatCount = cvatItems.length;
+    const dismissedSet = rt ? getDismissedSetForJob(getCurrentJobKey(rt)) : new Set();
+    const prefix = rt ? `${Number(rt.frameNumber) || 0}|` : '';
+    let dismissedFrameCount = 0;
+    if (prefix) {
+      for (const dk of dismissedSet) {
+        if (dk.startsWith(prefix)) dismissedFrameCount++;
+      }
+    }
+    return {
+      frameCount: unified.length,
+      frameCvatCount,
+      frameGeoCount: geoItems.length,
+      jobCvatOpenCount,
+      otherFrameCvatCount: Math.max(0, jobCvatOpenCount - frameCvatCount),
+      dismissedFrameCount,
+      dismissedJobCount: dismissedSet.size,
+    };
   }
 
   function jumpNextQAIssue() {
@@ -440,28 +745,174 @@
     if (!issues.length) {
       qaCursor = -1;
       lastQaTargetId = null;
-      setToast('✓ QA Frame OK: Không phát hiện lỗi rõ ràng', 'ok');
+      lastQaIssueObj = null;
+      lastQaItem = null;
+      const cvatInfo = typeof B.getOpenCvatIssues === 'function' ? B.getOpenCvatIssues(activeStore) : { allOpen: [] };
+      const allOpen = Array.isArray(cvatInfo.allOpen) ? cvatInfo.allOpen : [];
+      if (allOpen.length > 0 && typeof B.changeFrame === 'function') {
+        const frameSet = Array.from(new Set(allOpen.map((iss) => Number(iss.frame)).filter((f) => Number.isInteger(f) && f >= 0)))
+          .sort((a, b) => a - b);
+        const nextFrame = frameSet.find((f) => f > rt.frameNumber) ?? frameSet[0];
+        if (Number.isInteger(nextFrame) && nextFrame !== rt.frameNumber) {
+          B.changeFrame(activeStore, nextFrame);
+          setToast(`⚑ Frame này sạch! Chuyển sang Frame #${nextFrame} (còn ${allOpen.length} CVAT Issue mở)`, 'info', 4500);
+          emitQaBadgeUpdate();
+          return null;
+        }
+      }
+      setToast('✓ QA Frame OK: Không phát hiện lỗi nào', 'ok');
+      emitQaBadgeUpdate();
       return null;
     }
     qaCursor = (qaCursor + 1) % issues.length;
     const issue = issues[qaCursor];
-    lastQaTargetId = issue.clientID;
-    lastQaUntilMs = Date.now() + 4500;
+    lastQaItem = issue;
+    lastQaTargetId = issue.clientID !== undefined ? issue.clientID : null;
+    lastQaIssueObj = issue.source === 'cvat' ? issue.cvatIssue : null;
+    lastQaUntilMs = Date.now() + 5000;
 
-    B.activateCuboid(activeStore, issue.clientID);
-
-    // Also try focusing perspective camera on the issue box if Canvas3dView exposes focusObjectByClientId
-    const bag = B.findCanvas3DViewsAndObjects(rt.canvasInstance);
-    if (bag && bag.canvasViewObj && typeof bag.canvasViewObj.focusObjectByClientId === 'function') {
-      try {
-        bag.canvasViewObj.focusObjectByClientId(issue.clientID);
-      } catch {
-        // ignore if unavailable on host
+    if (issue.clientID !== null && issue.clientID !== undefined) {
+      const logger = window.__CVAT3DPRO_LOGGER__;
+      if (logger && typeof logger.markRecentSelection === 'function') {
+        logger.markRecentSelection(issue.clientID);
+      }
+      if (typeof B.focusCuboid === 'function') {
+        B.focusCuboid(activeStore, issue.clientID);
+      } else {
+        B.activateCuboid(activeStore, issue.clientID);
+        const bag = B.findCanvas3DViewsAndObjects(rt.canvasInstance);
+        if (bag && bag.canvasViewObj && typeof bag.canvasViewObj.focusObjectByClientId === 'function') {
+          try {
+            bag.canvasViewObj.focusObjectByClientId(issue.clientID);
+          } catch {
+            // ignore if unavailable on host
+          }
+        }
       }
     }
 
-    setToast(`✓ QA ${qaCursor + 1}/${issues.length}: [${issue.tag}] #${issue.clientID} ${issue.label} — ${issue.detail}`, 'warn', 5000);
+    if (issue.source === 'cvat') {
+      if (issue.orphaned) {
+        setToast(
+          `⚑ Issue ${qaCursor + 1}/${issues.length} [box đã xóa]: ${issue.detail} — Shift+I để đóng Issue`,
+          'warn',
+          5500,
+        );
+      } else {
+        setToast(
+          `⚑ Issue ${qaCursor + 1}/${issues.length}: ${issue.detail} (Shift+I: Đã sửa)`,
+          'warn',
+          5500,
+        );
+      }
+    } else {
+      setToast(
+        `✓ QA ${qaCursor + 1}/${issues.length}: [${issue.tag}] #${issue.clientID} ${issue.label} — ${issue.detail} (Shift+I: Tắt lỗi)`,
+        'warn',
+        5000,
+      );
+    }
+    logSmartAction('tool_qa_jump', {
+      clientID: issue.clientID !== undefined ? issue.clientID : null,
+      label: issue.label || '',
+      source: issue.source || 'geo',
+      tag: issue.tag || '',
+    });
+    emitQaBadgeUpdate();
     return issue;
+  }
+
+  async function resolveActiveCvatIssue() {
+    if (!activeStore) return false;
+    const rt = B.get3DRuntime(activeStore);
+    if (!rt) return false;
+    const { unified, cvatItems, geoItems } = scanCurrentFrameIssuesBreakdown();
+    let targetItem = null;
+
+    // 1. Currently focused QA item (CVAT issue or geometric QA alert)
+    if (lastQaItem) {
+      if (lastQaItem.source === 'cvat') {
+        targetItem = cvatItems.find((item) => item.issueId === lastQaItem.issueId) || null;
+      } else {
+        targetItem = geoItems.find(
+          (item) => item.clientID === lastQaItem.clientID && item.tag === lastQaItem.tag,
+        ) || null;
+      }
+    }
+
+    // 2. Fallback matching selected cuboid on scene
+    if (!targetItem && rt.activatedStateID !== null && rt.activatedStateID !== undefined) {
+      targetItem = cvatItems.find((item) => item.clientID === rt.activatedStateID)
+        || geoItems.find((item) => item.clientID === rt.activatedStateID)
+        || null;
+    }
+
+    // 3. Manual CVAT Online issue fallback (even if orphaned / missing ID:# marker)
+    if (!targetItem && cvatItems.length > 0) {
+      targetItem = cvatItems[0];
+    }
+
+    // 4. Single open geometric QA fallback when only 1 issue remains on frame
+    if (!targetItem && geoItems.length === 1) {
+      targetItem = geoItems[0];
+    }
+
+    if (!targetItem || !unified.length) {
+      setToast('Không có lỗi mở trên hộp đang chọn (bấm I để nhảy tới lỗi, rồi Shift+I để tắt)', 'info', 3500);
+      return false;
+    }
+
+    if (targetItem.source === 'cvat') {
+      const targetIssue = targetItem.cvatIssue;
+      const ok = typeof B.resolveCvatIssue === 'function' ? await B.resolveCvatIssue(activeStore, targetIssue) : false;
+      if (!ok) {
+        setToast(`Không thể cập nhật Issue #${targetIssue.id} trên CVAT`, 'warn');
+        return false;
+      }
+      logSmartAction('tool_issue_resolve', { issueId: targetIssue.id });
+      lastQaIssueObj = null;
+      lastQaItem = null;
+      qaCursor = Math.max(-1, qaCursor - 1);
+      emitQaBadgeUpdate();
+      const remaining = scanCurrentFrameIssues();
+      if (remaining.length > 0) {
+        jumpNextQAIssue();
+        setToast(`✓ Đã đánh dấu xong Issue #${targetIssue.id} (còn ${remaining.length} mục trên frame)`, 'ok', 3800);
+      } else {
+        lastQaTargetId = null;
+        setToast(`✓ Đã đánh dấu xong Issue #${targetIssue.id} — Frame này sạch! (Bấm I qua frame tiếp)`, 'ok', 4200);
+      }
+      return true;
+    }
+
+    // Manual dismiss of geometric QA warning (source === 'geo')
+    dismissGeoIssue(getCurrentJobKey(rt), rt.frameNumber, targetItem.clientID, targetItem.tag);
+    logSmartAction('tool_qa_dismiss', {
+      clientID: targetItem.clientID,
+      label: targetItem.label || '',
+      tag: targetItem.tag || '',
+    });
+    lastQaIssueObj = null;
+    lastQaItem = null;
+    qaCursor = Math.max(-1, qaCursor - 1);
+    emitQaBadgeUpdate();
+    const remaining = scanCurrentFrameIssues();
+    if (remaining.length > 0) {
+      jumpNextQAIssue();
+      setToast(
+        `✓ Đã tắt lỗi [${targetItem.tag}] #${targetItem.clientID} (còn ${remaining.length} mục · Alt+Click QA để khôi phục)`,
+        'ok',
+        4000,
+      );
+    } else {
+      lastQaTargetId = null;
+      setToast(
+        `✓ Đã tắt lỗi [${targetItem.tag}] #${targetItem.clientID} — Frame này sạch! (Alt+Click QA để khôi phục)`,
+        'ok',
+        4200,
+      );
+    }
+    return true;
   }
 
   async function deleteOutOfRangeBoxes() {
@@ -493,6 +944,9 @@
       victims.map((v) => v.clientID),
     );
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    if (deleted > 0) {
+      logSmartAction('tool_delete_out_of_range', { count: deleted, limitM });
+    }
     setToast(`✕ Đã xóa ${deleted} box >${limitM}m`, 'ok');
     return deleted;
   }
@@ -519,6 +973,10 @@
         knownClientIDs.clear();
         orientingIds.clear();
       }
+      qaCursor = -1;
+      lastQaTargetId = null;
+      lastQaIssueObj = null;
+      lastQaItem = null;
       trackedJobKey = jobKey;
       trackedFrameNum = rt.frameNumber;
       for (const st of rt.states || []) {
@@ -526,6 +984,7 @@
           knownClientIDs.add(st.clientID);
         }
       }
+      emitQaBadgeUpdate();
       return;
     }
 
@@ -544,6 +1003,11 @@
       if (!res.changed) continue;
 
       orientingIds.add(st.clientID);
+      logSmartAction('tool_auto_orient', {
+        clientID: st.clientID,
+        label: (st.label && st.label.name) || '',
+        targetDeg,
+      }, [st.clientID]);
       Promise.resolve(B.updateCuboidPoints(store, st, res.points)).finally(() => {
         orientingIds.delete(st.clientID);
       });
@@ -570,6 +1034,10 @@
       const nextPts = M.rotateCuboidYawByDeg(basePts, deltaDeg);
       updates.push({ stateObj: st, nextPoints: nextPts });
     }
+    const logger = window.__CVAT3DPRO_LOGGER__;
+    if (logger && typeof logger.markToolTarget === 'function') {
+      updates.forEach((u) => logger.markToolTarget(u.stateObj.clientID));
+    }
     let saved = 0;
     if (updates.length > 1 && typeof B.updateCuboidsPointsBatch === 'function') {
       saved = await B.updateCuboidsPointsBatch(activeStore, updates);
@@ -580,6 +1048,13 @@
     }
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
     if (saved > 0) {
+      logSmartAction('tool_rotate_yaw', {
+        clientID: updates.length === 1 ? updates[0].stateObj.clientID : null,
+        label: updates.length === 1 && updates[0].stateObj.label ? updates[0].stateObj.label.name : '',
+        deltaDeg,
+        allOnFrame: Boolean(allOnFrame),
+        count: saved,
+      });
       const sign = deltaDeg > 0 ? '+' : '';
       if (updates.length === 1) {
         const yawDeg = M.normalizeYawDeg((updates[0].nextPoints[5] * 180) / Math.PI);
@@ -602,6 +1077,7 @@
     const livePts = getLivePointsForState(rt, st);
     const deg = M.normalizeYawDeg(((Number(livePts[5]) || 0) * 180) / Math.PI);
     B.updateSettings({ newBoxYawDeg: deg });
+    logSmartAction('tool_capture_yaw', { clientID: st.clientID, deg });
     setToast(`⌖ Hướng tạo box mới = ${deg > 0 ? '+' : ''}${deg}° (lấy từ #${st.clientID})`, 'ok', 3200);
     return deg;
   }
@@ -623,6 +1099,11 @@
     } else {
       nextPts = M.computeSpawnOrientedPoints(livePts, targetDeg, { force: true }).points;
     }
+    logSmartAction('tool_apply_spawn_yaw', {
+      clientID: st.clientID,
+      label: (st.label && st.label.name) || '',
+      targetDeg,
+    }, [st.clientID]);
     await B.updateCuboidPoints(activeStore, st, nextPts);
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
     setToast(`⌖ Đã đặt hướng box #${st.clientID} → ${targetDeg > 0 ? '+' : ''}${targetDeg}°`, 'ok', 2400);
@@ -633,17 +1114,22 @@
     activeStore = store;
     qaCursor = -1;
     lastQaTargetId = null;
+    lastQaIssueObj = null;
+    lastQaItem = null;
     trackedJobKey = null;
     trackedFrameNum = null;
     knownClientIDs.clear();
     orientingIds.clear();
     seedKnownCuboids(store);
+    emitQaBadgeUpdate();
   }
 
   function stopSmartTools() {
     activeStore = null;
     qaCursor = -1;
     lastQaTargetId = null;
+    lastQaIssueObj = null;
+    lastQaItem = null;
     trackedJobKey = null;
     trackedFrameNum = null;
     knownClientIDs.clear();
@@ -665,7 +1151,12 @@
     pasteDimensions,
     syncTrackDimensions,
     scanCurrentFrameIssues,
+    getQAIssueSummary,
     jumpNextQAIssue,
+    resolveActiveCvatIssue,
+    dismissOrResolveActiveQAIssue: resolveActiveCvatIssue,
+    restoreDismissedQAIssues,
+    getDismissedQACount,
     deleteOutOfRangeBoxes,
     getToastState,
     notifyToast: setToast,

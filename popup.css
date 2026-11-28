@@ -302,3 +302,61 @@ input[type="text"]:focus {
   font-size: 10px;
   white-space: nowrap;
 }
+
+.log-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.log-stat {
+  background: #0b1120;
+  border: 1px solid #1e293b;
+  border-radius: 5px;
+  padding: 4px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.log-stat span {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.log-stat b {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: #e2e8f0;
+}
+
+.log-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.log-btn-row .btn-mini {
+  flex: 1 1 auto;
+  height: 24px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+.btn-danger-mini {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 5px;
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-danger-mini:hover {
+  background: rgba(239, 68, 68, 0.28);
+  color: #fff;
+}

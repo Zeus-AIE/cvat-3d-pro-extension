@@ -15,9 +15,11 @@
     projectSelectedOnly: false,
     showDistanceToEgo: true,
     showRangeRings: true,
+    showRangeRings2D: true,
     showGroundPlane: false,
     groundPlaneOpacity: 0.26,
     groundPlaneColor: '#22d3ee',
+    groundCameraZones: true,
     showGroundGrid: true,
     groundGridDensity: 2.0, // cells per meter (0.25..4.0; 2.0 = 0.5m fine / 2m med / 10m major)
     highlightSunkenBoxes: true,
@@ -42,6 +44,7 @@
     highlightOutOfRangeM: 50,
     compactSidebar: true,
     auto360Fallback: true,
+    auto360RigPreset: 'auto', // 'auto' | 'nuscenes_y' | 'nuscenes_x' | 'vf7' | 'generic_x' | 'generic_y'
     auto360FovDeg: 90,
     auto360YawOffsetDeg: 0,
     auto360PitchDeg: 0,
@@ -147,9 +150,11 @@
       projectSelectedOnly: typeof raw.projectSelectedOnly === 'boolean' ? raw.projectSelectedOnly : d.projectSelectedOnly,
       showDistanceToEgo: typeof raw.showDistanceToEgo === 'boolean' ? raw.showDistanceToEgo : d.showDistanceToEgo,
       showRangeRings: typeof raw.showRangeRings === 'boolean' ? raw.showRangeRings : d.showRangeRings,
+      showRangeRings2D: typeof raw.showRangeRings2D === 'boolean' ? raw.showRangeRings2D : d.showRangeRings2D,
       showGroundPlane: typeof raw.showGroundPlane === 'boolean' ? raw.showGroundPlane : d.showGroundPlane,
       groundPlaneOpacity: Number.isFinite(groundOp) ? Math.max(0.05, Math.min(0.95, Math.round(groundOp * 100) / 100)) : d.groundPlaneOpacity,
       groundPlaneColor,
+      groundCameraZones: typeof raw.groundCameraZones === 'boolean' ? raw.groundCameraZones : d.groundCameraZones,
       showGroundGrid: typeof raw.showGroundGrid === 'boolean' ? raw.showGroundGrid : d.showGroundGrid,
       groundGridDensity: Number.isFinite(groundGridDens) ? Math.max(0.25, Math.min(4.0, Math.round(groundGridDens * 100) / 100)) : d.groundGridDensity,
       highlightSunkenBoxes: typeof raw.highlightSunkenBoxes === 'boolean' ? raw.highlightSunkenBoxes : d.highlightSunkenBoxes,
@@ -174,6 +179,9 @@
       highlightOutOfRangeM: Number.isFinite(outRange) && outRange >= 0 ? Math.min(500, outRange) : d.highlightOutOfRangeM,
       compactSidebar: typeof raw.compactSidebar === 'boolean' ? raw.compactSidebar : d.compactSidebar,
       auto360Fallback: typeof raw.auto360Fallback === 'boolean' ? raw.auto360Fallback : d.auto360Fallback,
+      auto360RigPreset: ['auto', 'nuscenes_y', 'nuscenes_x', 'vf7', 'generic_x', 'generic_y'].includes(raw.auto360RigPreset)
+        ? raw.auto360RigPreset
+        : d.auto360RigPreset,
       auto360FovDeg: Number.isFinite(auto360Fov) ? Math.max(45, Math.min(145, Math.round(auto360Fov * 10) / 10)) : d.auto360FovDeg,
       auto360YawOffsetDeg: Number.isFinite(auto360Yaw) ? normalizeYawDeg(auto360Yaw) : d.auto360YawOffsetDeg,
       auto360PitchDeg: Number.isFinite(auto360Pitch) ? Math.max(-25, Math.min(25, Math.round(auto360Pitch * 10) / 10)) : d.auto360PitchDeg,
@@ -1936,11 +1944,54 @@
     return null;
   }
 
+  function quatToRotMat3(q) {
+    if (!Array.isArray(q) || q.length < 4) return null;
+    let [w, x, y, z] = q.map((v) => Number(v) || 0);
+    const n = Math.hypot(w, x, y, z);
+    if (!(n > 1e-12)) return null;
+    w /= n;
+    x /= n;
+    y /= n;
+    z /= n;
+    return [
+      [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ];
+  }
+
+  function mulMat4(a, b) {
+    const out = [
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+    ];
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c] + a[r][3] * b[3][c];
+      }
+    }
+    return out;
+  }
+
+  function egoPoseToMat4(translation, rotation) {
+    if (!Array.isArray(translation) || translation.length < 3) return null;
+    const R = quatToRotMat3(rotation);
+    if (!R) return null;
+    return [
+      [R[0][0], R[0][1], R[0][2], Number(translation[0]) || 0],
+      [R[1][0], R[1][1], R[1][2], Number(translation[1]) || 0],
+      [R[2][0], R[2][1], R[2][2], Number(translation[2]) || 0],
+      [0, 0, 0, 1],
+    ];
+  }
+
   function normalizeCamerasDict(obj) {
     if (!obj || typeof obj !== 'object') return null;
     const defaultSize = (obj.meta_info && Array.isArray(obj.meta_info.image_size) && obj.meta_info.image_size)
       || (Array.isArray(obj.image_size) && obj.image_size)
-      || [1920, 1020];
+      || null;
 
     if (obj.format === 'cvat-image-meta' || (obj.camera && obj.camera.intrinsic_matrix && (obj.extrinsic_matrix || obj.camera.extrinsic_matrix))) {
       const camObj = obj.camera && typeof obj.camera === 'object' ? obj.camera : {};
@@ -1951,7 +2002,8 @@
       if (K && T) {
         const szRaw = (Array.isArray(camObj.image_size) && camObj.image_size.length >= 2 && camObj.image_size)
           || (Array.isArray(obj.image_size) && obj.image_size.length >= 2 && obj.image_size)
-          || defaultSize;
+          || defaultSize
+          || [1920, 1020];
         const size = [Math.max(1, Number(szRaw[0]) || 1920), Math.max(1, Number(szRaw[1]) || 1020)];
         const rawDist = Array.isArray(camObj.distortion_coefficients) ? camObj.distortion_coefficients : (Array.isArray(obj.D) ? obj.D : []);
         const dist = [...rawDist, 0, 0, 0, 0, 0].slice(0, 5).map((v) => Number(v) || 0);
@@ -1962,23 +2014,63 @@
       }
     }
 
-    const source = (obj.cameras && typeof obj.cameras === 'object')
-      ? obj.cameras
-      : ((obj.calib && typeof obj.calib === 'object') ? obj.calib : obj);
+    let source = null;
+    if (Array.isArray(obj)) {
+      source = {};
+      obj.forEach((item, idx) => {
+        if (!item || typeof item !== 'object') return;
+        const rawName = item.channel || item.camera_name || item.name || item.sensor || `sensor_${idx}`;
+        source[String(rawName)] = item;
+      });
+    } else if (Array.isArray(obj.sensors) || Array.isArray(obj.calibrated_sensors)) {
+      source = {};
+      const list = obj.sensors || obj.calibrated_sensors;
+      list.forEach((item, idx) => {
+        if (!item || typeof item !== 'object') return;
+        const rawName = item.channel || item.camera_name || item.name || item.sensor || `sensor_${idx}`;
+        source[String(rawName)] = item;
+      });
+    } else {
+      source = (obj.cameras && typeof obj.cameras === 'object')
+        ? obj.cameras
+        : ((obj.calib && typeof obj.calib === 'object') ? obj.calib : obj);
+    }
+
+    let lidarToEgo = null;
+    for (const [sName, sVal] of Object.entries(source)) {
+      if (/lidar|velo/i.test(sName) && sVal && typeof sVal === 'object' && Array.isArray(sVal.translation) && Array.isArray(sVal.rotation)) {
+        lidarToEgo = egoPoseToMat4(sVal.translation, sVal.rotation);
+        if (lidarToEgo) break;
+      }
+    }
 
     const out = {};
     for (const [camName, cal] of Object.entries(source)) {
       if (!cal || typeof cal !== 'object') continue;
-      const K = toMatrix3x3(cal.K || cal.cam_intrinsic || cal.intrinsic_matrix || (cal.camera && cal.camera.intrinsic_matrix));
+      if (/lidar|radar|velo/i.test(camName) && !cal.K && !cal.cam_intrinsic && !cal.camera_intrinsic && !cal.intrinsic_matrix) {
+        continue;
+      }
+      const K = toMatrix3x3(cal.K || cal.cam_intrinsic || cal.camera_intrinsic || cal.intrinsic_matrix || (cal.camera && cal.camera.intrinsic_matrix));
       const rawT = toMatrix4x4(cal.T || cal.extrinsic_matrix || (cal.camera && cal.camera.extrinsic_matrix));
       const rawCamToVelo = !rawT ? toMatrix4x4(cal.cam_to_velo) : null;
-      const T = rawT || (rawCamToVelo ? invertRigid4x4(rawCamToVelo) : null);
+      let T = rawT || (rawCamToVelo ? invertRigid4x4(rawCamToVelo) : null);
+      if (!T && Array.isArray(cal.translation) && Array.isArray(cal.rotation)) {
+        const camToEgo = egoPoseToMat4(cal.translation, cal.rotation);
+        if (camToEgo) {
+          const egoToCam = invertRigid4x4(camToEgo);
+          T = lidarToEgo ? mulMat4(egoToCam, lidarToEgo) : egoToCam;
+        }
+      }
       if (!K || !T) continue;
 
+      const inferredNuscSize = (K[0] && Number(K[0][2]) > 600 && Number(K[0][2]) < 950 && K[1] && Number(K[1][2]) > 350 && Number(K[1][2]) < 550)
+        ? [1600, 900]
+        : [1920, 1020];
       const szRaw = (Array.isArray(cal.size) && cal.size.length >= 2 && cal.size)
         || (Array.isArray(cal.image_size) && cal.image_size.length >= 2 && cal.image_size)
         || (cal.camera && Array.isArray(cal.camera.image_size) && cal.camera.image_size.length >= 2 && cal.camera.image_size)
-        || defaultSize;
+        || defaultSize
+        || inferredNuscSize;
       const size = [Math.max(1, Number(szRaw[0]) || 1920), Math.max(1, Number(szRaw[1]) || 1020)];
       const rawDist = Array.isArray(cal.D)
         ? cal.D
@@ -2063,6 +2155,8 @@
 
     const m = raw.match(/(cam\d+)/i);
     if (m) return m[1].toLowerCase();
+    const nuscMatch = low.match(/(cam_(?:front_left|front_right|back_left|back_right|front|back))(?=$|[^a-z0-9]|__|_+\d|\.)/);
+    if (nuscMatch) return nuscMatch[1];
     const named = low.match(/\b(cam_[a-z0-9_]+|camera_?\d+|image_?\d+)\b/);
     return named ? named[1] : null;
   }
@@ -2076,6 +2170,30 @@
     cam08: { az: 142.17, pitch: 0.50, roll: 0.27, fov: 89.92, cxRatio: 933.0 / 1920, cyRatio: 538.5 / 1020, pos: [-0.94, -1.25, -0.99], dist: [-0.3346, 0.1279, 0.0002, 0.0003, -0.0239] },
     cam09: { az: 90.97, pitch: 2.51, roll: 0.15, fov: 90.16, cxRatio: 957.8 / 1920, cyRatio: 565.3 / 1020, pos: [0.00, 0.77, -0.23], dist: [-0.3152, 0.1068, 0.0, 0.0001, -0.0174] },
   };
+
+  // Standard nuScenes 6-camera rig in LIDAR_TOP frame (+Y Forward, +X Right, +Z Up)
+  const NUSCENES_6CAM_PRESET = {
+    cam_front: { az: 90.0, pitch: -0.8, roll: 0.0, fov: 64.6, cxRatio: 0.510, cyRatio: 0.546, pos: [-0.016, 0.757, -0.329] },
+    cam_front_right: { az: 35.0, pitch: -0.5, roll: 0.0, fov: 64.8, cxRatio: 0.505, cyRatio: 0.545, pos: [0.493, 0.607, -0.344] },
+    cam_back_right: { az: -20.0, pitch: -0.8, roll: 0.0, fov: 64.8, cxRatio: 0.505, cyRatio: 0.557, pos: [0.481, 0.071, -0.278] },
+    cam_back: { az: -90.0, pitch: -1.2, roll: 0.0, fov: 89.4, cxRatio: 0.518, cyRatio: 0.534, pos: [-0.003, -0.916, -0.262] },
+    cam_back_left: { az: -160.0, pitch: -0.8, roll: 0.0, fov: 65.0, cxRatio: 0.495, cyRatio: 0.547, pos: [-0.485, 0.088, -0.268] },
+    cam_front_left: { az: 145.0, pitch: -0.5, roll: 0.0, fov: 64.3, cxRatio: 0.516, cyRatio: 0.533, pos: [-0.495, 0.580, -0.331] },
+  };
+
+  function isNuscenes6CamRig(camKey, totalCards = 1, allCamKeys = null) {
+    const key = String(camKey || '').trim().toLowerCase();
+    if (!key || !NUSCENES_6CAM_PRESET[key]) return false;
+    const uniqueKeys = Array.isArray(allCamKeys)
+      ? Array.from(new Set(allCamKeys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)))
+      : [];
+    if (uniqueKeys.includes('cam_left') || uniqueKeys.includes('cam_right')) return false;
+    const diagKeys = ['cam_front_left', 'cam_front_right', 'cam_back_left', 'cam_back_right'];
+    if (diagKeys.includes(key)) return true;
+    if (uniqueKeys.some((k) => diagKeys.includes(k))) return true;
+    if (Number(totalCards) === 6 && (key === 'cam_front' || key === 'cam_back')) return true;
+    return false;
+  }
 
   function isVf7CamRig(camKey, totalCards = 1, allCamKeys = null, frameFilename = '') {
     const key = String(camKey || '').trim().toLowerCase();
@@ -2097,9 +2215,11 @@
     return false;
   }
 
-  function inferAuto360CameraSpec(camKey, cardIndex = 0, totalCards = 1, allCamKeys = null, frameFilename = '') {
+  function inferAuto360CameraSpec(camKey, cardIndex = 0, totalCards = 1, allCamKeys = null, frameFilename = '', rigPresetOverride = 'auto') {
     const key = String(camKey || '').trim().toLowerCase();
-    if (isVf7CamRig(key, totalCards, allCamKeys, frameFilename)) {
+    const mode = String(rigPresetOverride || 'auto');
+
+    if ((mode === 'vf7' || mode === 'auto') && (mode === 'vf7' ? VF_7CAM_PRESET[key] : isVf7CamRig(key, totalCards, allCamKeys, frameFilename))) {
       const p = VF_7CAM_PRESET[key];
       return {
         azimuthDeg: p.az,
@@ -2112,6 +2232,36 @@
         dist: p.dist,
         rigPreset: 'vf7',
       };
+    }
+
+    const resolveNuscenesKey = (rawKey) => {
+      if (NUSCENES_6CAM_PRESET[rawKey]) return rawKey;
+      if (/front[_ -]?left|(^|[_ -])fl($|[_ -])/.test(rawKey)) return 'cam_front_left';
+      if (/front[_ -]?right|(^|[_ -])fr($|[_ -])/.test(rawKey)) return 'cam_front_right';
+      if (/(back|rear)[_ -]?left|(^|[_ -])(bl|rl)($|[_ -])/.test(rawKey)) return 'cam_back_left';
+      if (/(back|rear)[_ -]?right|(^|[_ -])(br|rr)($|[_ -])/.test(rawKey)) return 'cam_back_right';
+      if (/front|(^|[_ -])cam[_ -]?f($|[_ -])/.test(rawKey)) return 'cam_front';
+      if (/back|rear|(^|[_ -])cam[_ -]?b($|[_ -])/.test(rawKey)) return 'cam_back';
+      return null;
+    };
+
+    if (mode === 'nuscenes_y' || mode === 'nuscenes_x' || (mode === 'auto' && isNuscenes6CamRig(key, totalCards, allCamKeys))) {
+      const nKey = resolveNuscenesKey(key);
+      if (nKey && NUSCENES_6CAM_PRESET[nKey]) {
+        const p = NUSCENES_6CAM_PRESET[nKey];
+        const isX = mode === 'nuscenes_x';
+        return {
+          azimuthDeg: isX ? normalizeYawDeg(p.az - 90) : p.az,
+          fovDeg: p.fov,
+          pitchDeg: p.pitch,
+          rollDeg: p.roll,
+          cxRatio: p.cxRatio,
+          cyRatio: p.cyRatio,
+          pos: isX ? [p.pos[1], -p.pos[0], p.pos[2]] : p.pos,
+          dist: [0, 0, 0, 0, 0],
+          rigPreset: isX ? 'nuscenes6_x' : 'nuscenes6',
+        };
+      }
     }
 
     let azDeg;
@@ -2148,6 +2298,10 @@
       azDeg = normalizeYawDeg(-idx * (360 / n));
     }
 
+    if (mode === 'generic_y') {
+      azDeg = normalizeYawDeg(azDeg + 90);
+    }
+
     return {
       azimuthDeg: azDeg,
       fovDeg: 90,
@@ -2157,12 +2311,12 @@
       cyRatio: 0.5,
       pos: [0, 0, 0],
       dist: [0, 0, 0, 0, 0],
-      rigPreset: 'generic',
+      rigPreset: mode === 'generic_y' ? 'generic_y' : 'generic',
     };
   }
 
-  function inferAuto360AzimuthDeg(camKey, cardIndex = 0, totalCards = 1, allCamKeys = null, frameFilename = '') {
-    return inferAuto360CameraSpec(camKey, cardIndex, totalCards, allCamKeys, frameFilename).azimuthDeg;
+  function inferAuto360AzimuthDeg(camKey, cardIndex = 0, totalCards = 1, allCamKeys = null, frameFilename = '', rigPresetOverride = 'auto') {
+    return inferAuto360CameraSpec(camKey, cardIndex, totalCards, allCamKeys, frameFilename, rigPresetOverride).azimuthDeg;
   }
 
   function buildAuto360CameraCalib(width, height, azimuthDeg = 0, fovDeg = 90, pitchDeg = 0, opts = null) {
@@ -2321,6 +2475,212 @@
     const b = parseInt(clean.slice(4, 6), 16);
     if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return `rgba(250, 173, 20, ${alpha})`;
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function boxesOverlap2D(a, b, pad = 2) {
+    return !(
+      a.x + a.w + pad <= b.x ||
+      b.x + b.w + pad <= a.x ||
+      a.y + a.h + pad <= b.y ||
+      b.y + b.h + pad <= a.y
+    );
+  }
+
+  /** Project ego ground-plane range rings onto a 2D camera overlay canvas. */
+  function drawProjectedRangeRingsOnCanvas(ctx, canvasWidth, canvasHeight, cam, options = {}) {
+    if (!ctx || !cam || !cam.K || !cam.T || canvasWidth <= 0 || canvasHeight <= 0) {
+      return { ringsDrawn: 0, labelsDrawn: 0, visibleRadii: [] };
+    }
+    const rawRadii = Array.isArray(options.radii) && options.radii.length
+      ? options.radii
+      : DEFAULT_SETTINGS.rangeRingRadii;
+    const radii = Array.from(new Set(
+      rawRadii.map(Number).filter((r) => Number.isFinite(r) && r > 0 && r <= 500),
+    )).sort((a, b) => a - b);
+    if (!radii.length) {
+      return { ringsDrawn: 0, labelsDrawn: 0, visibleRadii: [] };
+    }
+
+    const baseGroundZ = Number.isFinite(Number(options.groundZ)) ? Number(options.groundZ) : -1.73;
+    const zOffset = Number.isFinite(Number(options.groundZOffset)) ? Number(options.groundZOffset) : 0;
+    const surface = options.surface && options.surface.ok ? options.surface : null;
+    const compact = Boolean(options.compact);
+    const showLabels = options.showLabels !== false;
+    const ringOpacityRaw = Number(options.ringOpacity);
+    const ringOpacity = Number.isFinite(ringOpacityRaw) && ringOpacityRaw > 0
+      ? Math.min(1, ringOpacityRaw)
+      : (compact ? 0.72 : 0.88);
+    const segments = Math.max(48, Math.min(240, Math.round(Number(options.segments) || 144)));
+
+    const srcW = Math.max(1, (cam.size && cam.size[0]) || canvasWidth);
+    const srcH = Math.max(1, (cam.size && cam.size[1]) || canvasHeight);
+    const scaleX = canvasWidth / srcW;
+    const scaleY = canvasHeight / srcH;
+
+    const displayW = Number(options.displayWidth) || 0;
+    const uiScale = displayW > 0 ? Math.max(1.0, Math.min(3.5, canvasWidth / Math.max(240, displayW))) : 1.0;
+    const lw = (compact ? 1.35 : 1.85) * uiScale;
+    const fontScale = Math.min(2.6, uiScale);
+
+    const marginX = Math.min(canvasWidth * 0.14, 26 * fontScale);
+    const marginY = Math.min(canvasHeight * 0.14, 14 * fontScale);
+    const visibleRingRecords = [];
+
+    for (let rIdx = 0; rIdx < radii.length; rIdx++) {
+      const radius = radii[rIdx];
+      const color = RING_COLORS[rIdx % RING_COLORS.length];
+      const camPts = new Array(segments);
+      const uvPts = new Array(segments);
+
+      for (let i = 0; i < segments; i++) {
+        const theta = (i / segments) * Math.PI * 2;
+        const wx = radius * Math.cos(theta);
+        const wy = radius * Math.sin(theta);
+        const wz = (surface ? sampleGroundSurfaceZ(surface, wx, wy, baseGroundZ) : baseGroundZ) + zOffset;
+        const camPt = worldToCamPoint([wx, wy, wz], cam.T);
+        camPts[i] = camPt;
+        uvPts[i] = projectCamPoint(camPt, cam, scaleX, scaleY);
+      }
+
+      const clippedSegments = [];
+      const pushClipped = (x0, y0, x1, y1) => {
+        const seg = clipSegment2D(x0, y0, x1, y1, canvasWidth, canvasHeight);
+        if (!seg) return;
+        const dx = seg[2] - seg[0];
+        const dy = seg[3] - seg[1];
+        if (dx * dx + dy * dy < 0.25) return;
+        clippedSegments.push(seg);
+      };
+
+      for (let i = 0; i < segments; i++) {
+        const j = (i + 1) % segments;
+        const camA = camPts[i];
+        const camB = camPts[j];
+        if (camA[2] < MIN_DEPTH_M && camB[2] < MIN_DEPTH_M) continue;
+        const uvA = uvPts[i];
+        const uvB = uvPts[j];
+        if (uvA && uvB) {
+          pushClipped(uvA[0], uvA[1], uvB[0], uvB[1]);
+        } else {
+          const pieces = projectEdgePolylines(camA, camB, cam, scaleX, scaleY);
+          for (const poly of pieces) {
+            for (let k = 1; k < poly.length; k++) {
+              pushClipped(poly[k - 1][0], poly[k - 1][1], poly[k][0], poly[k][1]);
+            }
+          }
+        }
+      }
+
+      if (!clippedSegments.length) continue;
+
+      const drawPathSegments = () => {
+        ctx.beginPath();
+        for (let i = 0; i < clippedSegments.length; i++) {
+          const seg = clippedSegments[i];
+          ctx.moveTo(seg[0], seg[1]);
+          ctx.lineTo(seg[2], seg[3]);
+        }
+        ctx.stroke();
+      };
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.globalAlpha = ringOpacity;
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+
+      // Dark road-contrast casing beneath colored distance arc
+      ctx.strokeStyle = 'rgba(9, 14, 26, 0.56)';
+      ctx.lineWidth = lw + 1.8 * uiScale;
+      drawPathSegments();
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lw;
+      drawPathSegments();
+      ctx.restore();
+
+      const innerCands = [];
+      const fallbackCands = [];
+      for (let i = 0; i < clippedSegments.length; i++) {
+        const seg = clippedSegments[i];
+        const mx = (seg[0] + seg[2]) * 0.5;
+        const my = (seg[1] + seg[3]) * 0.5;
+        const cand = { x: mx, y: my, distCenter: Math.abs(mx - canvasWidth * 0.5) };
+        if (mx >= marginX && mx <= canvasWidth - marginX && my >= marginY && my <= canvasHeight - marginY) {
+          innerCands.push(cand);
+        } else if (mx >= 4 && mx <= canvasWidth - 4 && my >= 4 && my <= canvasHeight - 4) {
+          fallbackCands.push(cand);
+        }
+      }
+      const candidates = (innerCands.length ? innerCands : fallbackCands)
+        .sort((a, b) => a.distCenter - b.distCenter);
+
+      visibleRingRecords.push({ radius, color, candidates });
+    }
+
+    let labelsDrawn = 0;
+    if (showLabels && visibleRingRecords.length > 0) {
+      const fontPx = Math.round(10 * fontScale);
+      const accentW = Math.max(2, Math.round(3 * fontScale));
+      const padH = Math.round(4.5 * fontScale);
+      const bh = Math.round(fontPx + 4 * fontScale);
+      const placedLabels = [];
+
+      ctx.save();
+      ctx.font = `bold ${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.textBaseline = 'top';
+      ctx.textAlign = 'left';
+
+      for (const rec of visibleRingRecords) {
+        if (!rec.candidates.length) continue;
+        const labelStr = `${Math.round(rec.radius * 10) / 10}m`;
+        const textW = typeof ctx.measureText === 'function'
+          ? ctx.measureText(labelStr).width
+          : labelStr.length * fontPx * 0.62;
+        const bw = accentW + textW + padH * 2;
+        const maxX = Math.max(4, canvasWidth - bw - 4);
+        const maxY = Math.max(4, canvasHeight - bh - 4);
+
+        const buildBox = (cx, cy, dyOffset) => ({
+          x: Math.max(4, Math.min(maxX, cx - bw * 0.5)),
+          y: Math.max(4, Math.min(maxY, cy - bh - 3 * fontScale + dyOffset)),
+          w: bw,
+          h: bh,
+        });
+
+        let chosenBox = null;
+        const dyOffsets = [0, -(bh + 4 * fontScale), bh + 4 * fontScale];
+        for (const dyOff of dyOffsets) {
+          for (const cand of rec.candidates) {
+            const box = buildBox(cand.x, cand.y, dyOff);
+            if (!placedLabels.some((prev) => boxesOverlap2D(box, prev, 2 * fontScale))) {
+              chosenBox = box;
+              break;
+            }
+          }
+          if (chosenBox) break;
+        }
+        if (!chosenBox) {
+          chosenBox = buildBox(rec.candidates[0].x, rec.candidates[0].y, 0);
+        }
+        placedLabels.push(chosenBox);
+
+        ctx.fillStyle = 'rgba(9, 14, 26, 0.84)';
+        ctx.fillRect(chosenBox.x, chosenBox.y, bw, bh);
+        ctx.fillStyle = rec.color;
+        ctx.fillRect(chosenBox.x, chosenBox.y, accentW, bh);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(labelStr, chosenBox.x + accentW + padH, chosenBox.y + Math.round(2 * fontScale));
+        labelsDrawn++;
+      }
+      ctx.restore();
+    }
+
+    return {
+      ringsDrawn: visibleRingRecords.length,
+      labelsDrawn,
+      visibleRadii: visibleRingRecords.map((r) => r.radius),
+    };
   }
 
   function drawProjectedCuboidsOnCanvas(ctx, canvasWidth, canvasHeight, cam, cuboids, mode, compact = false, options = {}) {
@@ -2659,6 +3019,211 @@
       visibleKeys: ranked.map((r) => r.camKey),
       ranked,
       byCam,
+    };
+  }
+
+  // ---- 360 Camera Ground Zones ----
+
+  const MAX_GROUND_CAM_ZONES = 8;
+  const CAMERA_ZONE_PALETTE = [
+    '#38bdf8', // sky
+    '#22c55e', // emerald
+    '#facc15', // yellow
+    '#f43f5e', // rose
+    '#a855f7', // violet
+    '#fb923c', // orange
+    '#2dd4bf', // teal
+    '#f472b6', // pink
+  ];
+  const CAMERA_ZONE_BY_KEY = {
+    cam_front: '#38bdf8',
+    cam01: '#38bdf8',
+    cam03: '#38bdf8',
+    front: '#38bdf8',
+    cam_front_right: '#22c55e',
+    cam06: '#22c55e',
+    front_right: '#22c55e',
+    cam_right: '#22c55e',
+    right: '#22c55e',
+    cam_back_right: '#facc15',
+    cam05: '#facc15',
+    back_right: '#facc15',
+    cam_back: '#f43f5e',
+    cam09: '#f43f5e',
+    back: '#f43f5e',
+    rear: '#f43f5e',
+    cam_back_left: '#a855f7',
+    cam08: '#a855f7',
+    back_left: '#a855f7',
+    cam_front_left: '#fb923c',
+    cam07: '#fb923c',
+    front_left: '#fb923c',
+    cam_left: '#fb923c',
+    left: '#fb923c',
+  };
+
+  function getCameraZoneColor(camKey, fallbackIdx = 0) {
+    const k = String(camKey || '').trim().toLowerCase();
+    const mapped = CAMERA_ZONE_BY_KEY[k];
+    const hex = mapped || CAMERA_ZONE_PALETTE[Math.abs(Number(fallbackIdx) || 0) % CAMERA_ZONE_PALETTE.length];
+    return parseHexColorRgb(hex, '#38bdf8');
+  }
+
+  function formatCameraZoneShortLabel(camKey) {
+    const k = String(camKey || '').trim().toLowerCase();
+    if (!k) return 'CAM';
+    const fixed = {
+      cam_front: 'FRONT',
+      front: 'FRONT',
+      cam_front_right: 'F-RIGHT',
+      front_right: 'F-RIGHT',
+      cam_front_left: 'F-LEFT',
+      front_left: 'F-LEFT',
+      cam_back: 'BACK',
+      back: 'BACK',
+      rear: 'BACK',
+      cam_back_right: 'B-RIGHT',
+      back_right: 'B-RIGHT',
+      cam_back_left: 'B-LEFT',
+      back_left: 'B-LEFT',
+      cam_left: 'LEFT',
+      left: 'LEFT',
+      cam_right: 'RIGHT',
+      right: 'RIGHT',
+    };
+    if (fixed[k]) return fixed[k];
+    const clean = k.replace(/^cam_?/, 'C').toUpperCase();
+    return clean.slice(0, 9) || 'CAM';
+  }
+
+  function wrapAnglePi(rad) {
+    let a = rad;
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a <= -Math.PI) a += Math.PI * 2;
+    return a;
+  }
+
+  function buildCameraGroundZones(camsByKey, activeCamKey = null) {
+    const empty = { sectors: [], byCamKey: {}, boundaryAnglesRad: [], activeCamKey: null };
+    if (!camsByKey || typeof camsByKey !== 'object') return empty;
+    const normActive = activeCamKey ? String(activeCamKey).trim().toLowerCase() : null;
+
+    const rawEntries = [];
+    let idx = 0;
+    for (const [rawKey, cam] of Object.entries(camsByKey)) {
+      if (!cam || !cam.T || !cam.T[2] || !cam.K || !cam.K[0]) continue;
+      const camKey = String(rawKey || '').trim().toLowerCase();
+      if (!camKey) continue;
+      const fxW = Number(cam.T[2][0]) || 0;
+      const fyW = Number(cam.T[2][1]) || 0;
+      const horizLen = Math.hypot(fxW, fyW);
+      if (horizLen < 1e-4) continue; // pure vertical nadir/zenith camera
+      const azRad = Math.atan2(fyW, fxW);
+      const w = Math.max(1, (cam.size && cam.size[0]) || 1920);
+      const fx = Math.max(1, Number(cam.K[0][0]) || w * 0.5);
+      const cx = Number(cam.K[0][2]);
+      const cxSafe = Number.isFinite(cx) ? Math.max(1, Math.min(w - 1, cx)) : w * 0.5;
+      const halfLeft = Math.atan2(cxSafe, fx);
+      const halfRight = Math.atan2(w - cxSafe, fx);
+      const halfFovRad = Math.max(0.18, Math.min(1.38, (halfLeft + halfRight) * 0.5));
+      const colorInfo = getCameraZoneColor(camKey, idx);
+      rawEntries.push({
+        camKey,
+        shortLabel: formatCameraZoneShortLabel(camKey),
+        azRad,
+        azDeg: (azRad * 180) / Math.PI,
+        cosAz: fxW / horizLen,
+        sinAz: fyW / horizLen,
+        halfFovRad,
+        fovDeg: Math.round((halfFovRad * 2 * 180) / Math.PI),
+        color: colorInfo.hex,
+        r01: colorInfo.r01,
+        g01: colorInfo.g01,
+        b01: colorInfo.b01,
+        coaxialKeys: [camKey],
+      });
+      idx++;
+    }
+    if (!rawEntries.length) return empty;
+
+    // Sort widest FOV first so coaxial merging retains the wider field of view (e.g. cam01 over cam03)
+    rawEntries.sort((a, b) => (b.halfFovRad - a.halfFovRad) || a.camKey.localeCompare(b.camKey));
+
+    const sectors = [];
+    const byCamKey = {};
+    const coaxialPairs = [];
+    for (const entry of rawEntries) {
+      const hostSector = sectors.find((s) => Math.abs(wrapAnglePi(entry.azRad - s.azRad)) < 0.21);
+      if (hostSector) {
+        hostSector.coaxialKeys.push(entry.camKey);
+        coaxialPairs.push({ key: entry.camKey, sector: hostSector });
+      } else if (sectors.length < MAX_GROUND_CAM_ZONES) {
+        sectors.push(entry);
+      }
+    }
+
+    sectors.sort((a, b) => a.azRad - b.azRad);
+    sectors.forEach((s, i) => {
+      s.sectorIndex = i;
+      s.isActive = Boolean(normActive && (s.camKey === normActive || s.coaxialKeys.includes(normActive)));
+      byCamKey[s.camKey] = s;
+    });
+    for (const pair of coaxialPairs) {
+      const target = pair.sector;
+      byCamKey[pair.key] = {
+        ...target,
+        camKey: pair.key,
+        shortLabel: formatCameraZoneShortLabel(pair.key),
+      };
+    }
+
+    const boundaryAnglesRad = [];
+    if (sectors.length >= 2) {
+      for (let i = 0; i < sectors.length; i++) {
+        const cur = sectors[i];
+        const nxt = sectors[(i + 1) % sectors.length];
+        const diff = nxt.azRad - cur.azRad + (i === sectors.length - 1 ? Math.PI * 2 : 0);
+        boundaryAnglesRad.push(wrapAnglePi(cur.azRad + diff * 0.5));
+      }
+    }
+
+    return {
+      sectors,
+      byCamKey,
+      boundaryAnglesRad,
+      activeCamKey: normActive,
+    };
+  }
+
+  function classifyPointCameraZone(x, y, zoneData) {
+    if (!zoneData || !Array.isArray(zoneData.sectors) || !zoneData.sectors.length) return null;
+    const r = Math.hypot(x, y);
+    if (r < 1e-4) return null;
+    const nx = x / r;
+    const ny = y / r;
+    let best = null;
+    let bestDot = -2;
+    let secondDot = -2;
+    for (const s of zoneData.sectors) {
+      const d = nx * s.cosAz + ny * s.sinAz;
+      if (d > bestDot) {
+        secondDot = bestDot;
+        bestDot = d;
+        best = s;
+      } else if (d > secondDot) {
+        secondDot = d;
+      }
+    }
+    if (!best) return null;
+    const bestAng = Math.acos(Math.max(-1, Math.min(1, bestDot)));
+    const secondAng = zoneData.sectors.length >= 2
+      ? Math.acos(Math.max(-1, Math.min(1, secondDot)))
+      : Math.PI;
+    return {
+      sector: best,
+      angRad: bestAng,
+      distToBoundaryM: (secondAng - bestAng) * 0.5 * r,
+      inFov: bestAng <= best.halfFovRad,
     };
   }
 
@@ -4581,6 +5146,8 @@
     normalizeCamerasDict,
     parseRawCalibJson,
     extractCameraKey,
+    NUSCENES_6CAM_PRESET,
+    isNuscenes6CamRig,
     inferAuto360CameraSpec,
     inferAuto360AzimuthDeg,
     buildAuto360CameraCalib,
@@ -4588,9 +5155,15 @@
     projectCamPoint,
     projectEdgePolylines,
     clipSegment2D,
+    drawProjectedRangeRingsOnCanvas,
     drawProjectedCuboidsOnCanvas,
     hitTestProjectedBoxes,
     rankCamerasForCuboid,
+    CAMERA_ZONE_PALETTE,
+    getCameraZoneColor,
+    formatCameraZoneShortLabel,
+    buildCameraGroundZones,
+    classifyPointCameraZone,
     rotateLocalDeltaXYZ,
     flipYaw180,
     normalizeYawDeg,

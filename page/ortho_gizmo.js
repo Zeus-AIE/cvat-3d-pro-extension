@@ -184,6 +184,7 @@
       clientID: st.clientID,
       snapTargetCenterZ: handleProj.key === 'z' ? resolveGroundSnapForPoints(startPoints) : null,
       snappedToGround: false,
+      startMs: Date.now(),
     };
 
     window.addEventListener('pointermove', onDragMove, true);
@@ -255,8 +256,23 @@
       fin.currentPoints[2] - fin.startPoints[2],
     );
     if (activeStore && movedDist > 1e-5) {
+      const logger = window.__CVAT3DPRO_LOGGER__;
+      if (logger && typeof logger.markToolTarget === 'function') {
+        logger.markToolTarget(fin.clientID);
+      }
       await B.updateCuboidPoints(activeStore, fin.stateRef, fin.currentPoints);
       if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+      if (logger && typeof logger.logAction === 'function') {
+        logger.logAction('gizmo_drag', 'edit', {
+          clientID: fin.clientID,
+          label: (fin.stateRef && fin.stateRef.label && fin.stateRef.label.name) || '',
+          viewKey: fin.viewKey,
+          axisKey: fin.axisKey,
+          deltaM: Math.round(movedDist * 1000) / 1000,
+          snappedToGround: Boolean(fin.snappedToGround),
+          durationMs: Math.max(0, Date.now() - (fin.startMs || Date.now())),
+        });
+      }
       const smart = window.__CVAT3DPRO_SMART__;
       if (smart && typeof smart.notifyToast === 'function') {
         const deltaSigned = (fin.currentPoints[fin.axisKey === 'z' ? 2 : 0] - fin.startPoints[fin.axisKey === 'z' ? 2 : 0]);

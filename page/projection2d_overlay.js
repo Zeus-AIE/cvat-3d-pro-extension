@@ -13,26 +13,37 @@
   const MODE_LABELS = { '3d+2d': '3D+2D', '3d': '3D', '2d': '2D', off: 'OFF' };
   const MODE_ORDER = ['3d+2d', '3d', '2d', 'off'];
   const REMOTE_FAIL_RETRY_MS = 4000;
+  const REMOTE_BRIDGE_BACKOFF_MS = 30000;
 
   let storedCalib = null;
   const remoteCalibCache = new Map();
   const remoteInflight = new Map();
   const remoteFailUntilMap = new Map();
+  let remoteBridgeBackoffUntilMs = 0;
   let calibBridgeUrl = B.CALIB_URL_DEFAULT;
   const hitsByCanvas = new WeakMap();
+  const cachedGroundZByGeom = new WeakMap();
   let rafSyncPending = false;
   let currentStore = null;
   let boundAppearanceListener = false;
   let boundLiveListeners = false;
   let lastActiveMode = '3d+2d';
-  let activeCalibSource = 'none'; // 'exact' | 'auto360' | 'none'
+  let activeCalibSource = 'none'; // 'exact' | 'auto360' | 'host' | 'none'
   let calibVersion = 0;
   let lastSyncSig = '';
   let hoveredClientID = null;
   let livePreviewState = null;
   let activeCamKeysSnapshot = [];
   let lastPromotedSig = '';
-  const isDisabledOnHost = () => typeof B.isCvatOnlineHost === 'function' && B.isCvatOnlineHost();
+  let latestCameraZones = null;
+  const isDisabledOnHost = () => false;
+
+  function logProjAction(type, details = {}) {
+    const logger = window.__CVAT3DPRO_LOGGER__;
+    if (logger && typeof logger.logAction === 'function') {
+      logger.logAction(type, 'proj2d', details);
+    }
+  }
 
   function getProjMode() {
     try {
@@ -47,7 +58,7 @@
     return '3d+2d';
   }
 
-  function setProjMode(mode) {
+  function setProjMode(mode, fromUser = true) {
     if (mode !== 'off' && MODE_ORDER.includes(mode)) {
       lastActiveMode = mode;
     }
@@ -55,6 +66,9 @@
       window.localStorage.setItem(PROJ_MODE_KEY, mode);
     } catch {
       // ignore
+    }
+    if (fromUser) {
+      logProjAction('proj2d_mode', { mode });
     }
     window.dispatchEvent(new CustomEvent('cvat:vf3d-proj-mode', { detail: mode }));
     scheduleRenderAll();
@@ -105,8 +119,10 @@
 
   function probeRemoteCalib(frameFilename) {
     if (!frameFilename || remoteCalibCache.has(frameFilename) || remoteInflight.has(frameFilename)) return;
+    const now = Date.now();
+    if (now < remoteBridgeBackoffUntilMs) return;
     const failUntil = remoteFailUntilMap.get(frameFilename) || 0;
-    if (Date.now() < failUntil) return;
+    if (now < failUntil) return;
     if (typeof B.fetchLocalHttp !== 'function') return;
 
     const url = `${calibBridgeUrl}/api/vf3d/calib?frame=${encodeURIComponent(frameFilename)}`;
@@ -115,15 +131,20 @@
         if (res && res.ok && res.data && res.data.cameras) {
           remoteCalibCache.set(frameFilename, res.data.cameras);
           remoteFailUntilMap.delete(frameFilename);
+          remoteBridgeBackoffUntilMs = 0;
           calibVersion++;
           renderAllNow();
           window.dispatchEvent(new CustomEvent('cvat:vf3d-proj-mode', { detail: getProjMode() }));
           return res.data.cameras;
         }
+        if (!res || !res.status || res.status === 0) {
+          remoteBridgeBackoffUntilMs = Date.now() + REMOTE_BRIDGE_BACKOFF_MS;
+        }
         remoteFailUntilMap.set(frameFilename, Date.now() + REMOTE_FAIL_RETRY_MS);
         return null;
       })
       .catch(() => {
+        remoteBridgeBackoffUntilMs = Date.now() + REMOTE_BRIDGE_BACKOFF_MS;
         remoteFailUntilMap.set(frameFilename, Date.now() + REMOTE_FAIL_RETRY_MS);
         return null;
       })
@@ -147,6 +168,14 @@
       if (fallbackHdr && fallbackHdr !== header) {
         const k = M.extractCameraKey(fallbackHdr.textContent, camsMap);
         if (k) return k;
+      }
+      const gridItem = typeof target.closest === 'function' ? target.closest('.react-grid-item, .cvat-canvas-grid-item') : null;
+      if (gridItem && gridItem !== target && typeof gridItem.querySelectorAll === 'function') {
+        const titleEls = gridItem.querySelectorAll('.cvat-context-image-title, .cvat-context-image-header, .ant-typography');
+        for (const el of Array.from(titleEls)) {
+          const k = M.extractCameraKey(el.textContent, camsMap);
+          if (k) return k;
+        }
       }
     }
     for (const k of Object.keys(target)) {
@@ -200,54 +229,87 @@
         overlay.style.bottom = 'auto';
       }
     }
-    if (overlay.width !== origCanvas.width || overlay.height !== origCanvas.height) {
-      overlay.width = origCanvas.width;
-      overlay.height = origCanvas.height;
+    const origW = origCanvas.naturalWidth || origCanvas.width || 0;
+    const origH = origCanvas.naturalHeight || origCanvas.height || 0;
+    if (origW > 0 && origH > 0 && (overlay.width !== origW || overlay.height !== origH)) {
+      overlay.width = origW;
+      overlay.height = origH;
     }
+  }
+
+  function getCameraAutoYawOffset(camKey, settings = null) {
+    if (!camKey) return 0;
+    const s = settings || B.getSettings();
+    const map = s && s.auto360CamOffsets && typeof s.auto360CamOffsets === 'object' ? s.auto360CamOffsets : null;
+    const entry = map && map[camKey] && typeof map[camKey] === 'object' ? map[camKey] : null;
+    return entry && entry.yaw !== undefined ? M.normalizeYawDeg(Number(entry.yaw) || 0) : 0;
   }
 
   function syncHeaderControlLabels(mode, calibSource = activeCalibSource) {
     const isActive = mode !== 'off';
     const baseLabel = MODE_LABELS[mode] || '3D+2D';
     const isAuto = calibSource === 'auto360' && isActive;
+    const settings = B.getSettings();
+    const activeEl = typeof document.activeElement !== 'undefined' ? document.activeElement : null;
     document.querySelectorAll('.cvat3dpro-proj-controls').forEach((grp) => {
-      grp.classList.toggle('is-auto', isAuto);
+      toggleElClass(grp, 'is-auto', isAuto);
+      const yawInp = typeof grp.querySelector === 'function' ? grp.querySelector('.cvat3dpro-proj-yaw-input') : null;
+      if (yawInp) {
+        const card = grp.closest ? grp.closest('.cvat-context-image-wrapper') : null;
+        const ck = (card && card.dataset && card.dataset.cvat3dproCamKey) || (grp.dataset && grp.dataset.cvat3dproCamKey) || '';
+        const curYaw = getCameraAutoYawOffset(ck, settings);
+        toggleElClass(yawInp, 'is-offset', Math.abs(curYaw) >= 0.05);
+        if (activeEl !== yawInp) {
+          yawInp.value = String(curYaw);
+        }
+      }
     });
     document.querySelectorAll('.cvat3dpro-proj-toggle').forEach((btn) => {
-      btn.classList.toggle('active', isActive);
+      toggleElClass(btn, 'active', isActive);
       btn.setAttribute('aria-pressed', String(isActive));
       btn.title = isActive
         ? (isAuto ? 'Tạm ẩn chiếu 3D→2D (Auto 360°)' : 'Tạm ẩn chiếu 3D→2D')
         : 'Hiện lại chiếu 3D→2D';
     });
     document.querySelectorAll('.cvat3dpro-proj-btn').forEach((btn) => {
-      btn.classList.toggle('active', isActive);
+      toggleElClass(btn, 'active', isActive);
       btn.textContent = isAuto ? `360·${baseLabel}` : baseLabel;
       btn.title = isAuto
-        ? 'Đang dùng Auto 360° ước lượng tức thì (dùng ◀/▶ để xoay riêng camera này hoặc nạp calib.json)'
+        ? 'Đang dùng Auto 360° (bấm ◀/▶ ±2° hoặc nhập số độ ở giữa; nạp calib.json để khóa ống kính thật)'
         : 'Đổi chế độ chiếu 3D → 2D (3D+2D / 3D / 2D / OFF)';
     });
   }
 
-  function nudgeCameraAutoYaw(camKey, deltaDeg) {
+  function setCameraAutoYaw(camKey, targetYawDeg, showToast = true) {
     if (!camKey || typeof B.updateSettings !== 'function') return;
     const s = B.getSettings();
     const curMap = s.auto360CamOffsets && typeof s.auto360CamOffsets === 'object' ? { ...s.auto360CamOffsets } : {};
     const prev = curMap[camKey] && typeof curMap[camKey] === 'object' ? { ...curMap[camKey] } : {};
-    const nextYaw = M.normalizeYawDeg((Number(prev.yaw) || 0) + deltaDeg);
+    const prevYaw = prev.yaw !== undefined ? M.normalizeYawDeg(Number(prev.yaw) || 0) : 0;
+    const nextYaw = M.normalizeYawDeg(targetYawDeg);
+    if (Math.abs(nextYaw - prevYaw) < 1e-4 && ((Math.abs(nextYaw) < 0.05) === !(camKey in curMap))) {
+      return;
+    }
     if (Math.abs(nextYaw) < 0.05 && prev.pitch === undefined && prev.fov === undefined) {
       delete curMap[camKey];
     } else {
       curMap[camKey] = { ...prev, yaw: nextYaw };
     }
     B.updateSettings({ auto360CamOffsets: curMap }, { fromSlider: true });
-    if (window.__CVAT3DPRO_SMART__ && typeof window.__CVAT3DPRO_SMART__.notifyToast === 'function') {
+    logProjAction('proj2d_auto_nudge', { camKey, deltaDeg: M.normalizeYawDeg(nextYaw - prevYaw), yawDeg: nextYaw });
+    if (showToast && window.__CVAT3DPRO_SMART__ && typeof window.__CVAT3DPRO_SMART__.notifyToast === 'function') {
       window.__CVAT3DPRO_SMART__.notifyToast(
         `◎ ${camKey}: bù góc Yaw ${nextYaw > 0 ? '+' : ''}${nextYaw}°`,
         'info',
         2000,
       );
     }
+  }
+
+  function nudgeCameraAutoYaw(camKey, deltaDeg) {
+    if (!camKey) return;
+    const nextYaw = getCameraAutoYawOffset(camKey) + (Number(deltaDeg) || 0);
+    setCameraAutoYaw(camKey, nextYaw, true);
   }
 
   function findCardHeaderEl(card, origCanvas) {
@@ -298,7 +360,10 @@
         if (!hits || !hits.length) return;
         const hitID = M.hitTestProjectedBoxes(origCanvas, e.clientX, e.clientY, hits);
         if (hitID !== null) {
+          const logger = window.__CVAT3DPRO_LOGGER__;
+          if (logger && typeof logger.markRecentSelection === 'function') logger.markRecentSelection(hitID);
           B.activateCuboid(currentStore, hitID);
+          logProjAction('proj2d_select', { clientID: hitID, camKey: (card.dataset && card.dataset.cvat3dproCamKey) || camKey });
         }
       });
       origCanvas.addEventListener('dblclick', (e) => {
@@ -307,12 +372,15 @@
         if (!hits || !hits.length) return;
         const hitID = M.hitTestProjectedBoxes(origCanvas, e.clientX, e.clientY, hits);
         if (hitID !== null) {
+          const logger = window.__CVAT3DPRO_LOGGER__;
+          if (logger && typeof logger.markRecentSelection === 'function') logger.markRecentSelection(hitID);
           B.activateCuboid(currentStore, hitID);
           const rt = B.get3DRuntime(currentStore);
           const bag = rt && B.findCanvas3DViewsAndObjects(rt.canvasInstance);
           if (bag && bag.canvasViewObj && typeof bag.canvasViewObj.focusObjectByClientId === 'function') {
             try { bag.canvasViewObj.focusObjectByClientId(hitID); } catch { /* ignore */ }
           }
+          logProjAction('proj2d_focus', { clientID: hitID, camKey: (card.dataset && card.dataset.cvat3dproCamKey) || camKey });
         }
       });
       origCanvas.addEventListener('pointermove', (e) => {
@@ -338,36 +406,100 @@
 
     if (!isGallery) {
       const header = findCardHeaderEl(card, origCanvas);
+      const ctrlHost = header || card;
       const hasHostProjOverlay = Boolean(
         card.querySelector('canvas.cvat-cuboid-projection-overlay')
         || card.querySelector('.cvat-context-image-proj-controls'),
       );
-      if (header && !hasHostProjOverlay && !header.querySelector('.cvat3dpro-proj-controls') && !header.querySelector('.cvat3dpro-proj-btn')) {
+      const existingCtrl = card.querySelector('.cvat3dpro-proj-controls');
+      if (existingCtrl && camKey && existingCtrl.dataset) {
+        existingCtrl.dataset.cvat3dproCamKey = camKey;
+      }
+      if (ctrlHost && !hasHostProjOverlay && !existingCtrl && !ctrlHost.querySelector('.cvat3dpro-proj-btn')) {
         const group = document.createElement('div');
         group.className = 'cvat3dpro-proj-controls';
+        if (camKey && group.dataset) group.dataset.cvat3dproCamKey = camKey;
+
+        const resolveGroupCamKey = () => (card.dataset && card.dataset.cvat3dproCamKey) || (group.dataset && group.dataset.cvat3dproCamKey) || camKey;
 
         const nudgeLeftBtn = document.createElement('button');
         nudgeLeftBtn.type = 'button';
         nudgeLeftBtn.className = 'cvat3dpro-proj-nudge';
         nudgeLeftBtn.textContent = '◀';
-        nudgeLeftBtn.title = 'Xoay camera Auto 360° sang trái -15° (Shift+Click: -3°)';
-        nudgeLeftBtn.setAttribute('aria-label', 'Xoay camera Auto 360 sang trái');
+        nudgeLeftBtn.title = 'Xoay camera Auto 360° sang trái -2° (Shift+Click: -0.5° · Alt+Click: -10°)';
+        nudgeLeftBtn.setAttribute('aria-label', 'Xoay camera Auto 360 sang trái 2 độ');
         nudgeLeftBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          const ck = (card.dataset && card.dataset.cvat3dproCamKey) || camKey;
-          nudgeCameraAutoYaw(ck, ev.shiftKey ? -3 : -15);
+          const step = ev.shiftKey ? -0.5 : (ev.altKey ? -10 : -2);
+          nudgeCameraAutoYaw(resolveGroupCamKey(), step);
+        });
+
+        const yawInput = document.createElement('input');
+        yawInput.type = 'number';
+        yawInput.className = 'cvat3dpro-proj-yaw-input';
+        yawInput.min = '-180';
+        yawInput.max = '180';
+        yawInput.step = '0.5';
+        yawInput.inputMode = 'decimal';
+        yawInput.value = String(getCameraAutoYawOffset(resolveGroupCamKey()));
+        yawInput.setAttribute('aria-label', 'Nhập góc bù Yaw cho camera này (độ)');
+        yawInput.title = 'Nhập trực tiếp góc bù Yaw (°) · Enter để chốt · Nháy đúp để về 0°';
+        const stopEv = (ev) => { if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation(); };
+        ['pointerdown', 'mousedown', 'click', 'keyup'].forEach((evt) => yawInput.addEventListener(evt, stopEv));
+        yawInput.addEventListener('keydown', (ev) => {
+          stopEv(ev);
+          if (ev.key === 'Enter') {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            const raw = Number(String(yawInput.value || '').trim());
+            const ck = resolveGroupCamKey();
+            if (Number.isFinite(raw)) {
+              const norm = M.normalizeYawDeg(raw);
+              yawInput.value = String(norm);
+              setCameraAutoYaw(ck, norm, true);
+            } else {
+              yawInput.value = String(getCameraAutoYawOffset(ck));
+            }
+            if (typeof yawInput.blur === 'function') yawInput.blur();
+          } else if (ev.key === 'Escape') {
+            yawInput.value = String(getCameraAutoYawOffset(resolveGroupCamKey()));
+            if (typeof yawInput.blur === 'function') yawInput.blur();
+          }
+        });
+        yawInput.addEventListener('input', () => {
+          const str = String(yawInput.value || '').trim();
+          if (!str || str === '-' || str === '+' || str.endsWith('.')) return;
+          const raw = Number(str);
+          if (Number.isFinite(raw)) {
+            setCameraAutoYaw(resolveGroupCamKey(), raw, false);
+          }
+        });
+        yawInput.addEventListener('change', () => {
+          const ck = resolveGroupCamKey();
+          const raw = Number(String(yawInput.value || '').trim());
+          if (Number.isFinite(raw)) {
+            const norm = M.normalizeYawDeg(raw);
+            yawInput.value = String(norm);
+            setCameraAutoYaw(ck, norm, true);
+          } else {
+            yawInput.value = String(getCameraAutoYawOffset(ck));
+          }
+        });
+        yawInput.addEventListener('dblclick', (ev) => {
+          stopEv(ev);
+          yawInput.value = '0';
+          setCameraAutoYaw(resolveGroupCamKey(), 0, true);
         });
 
         const nudgeRightBtn = document.createElement('button');
         nudgeRightBtn.type = 'button';
         nudgeRightBtn.className = 'cvat3dpro-proj-nudge';
         nudgeRightBtn.textContent = '▶';
-        nudgeRightBtn.title = 'Xoay camera Auto 360° sang phải +15° (Shift+Click: +3°)';
-        nudgeRightBtn.setAttribute('aria-label', 'Xoay camera Auto 360 sang phải');
+        nudgeRightBtn.title = 'Xoay camera Auto 360° sang phải +2° (Shift+Click: +0.5° · Alt+Click: +10°)';
+        nudgeRightBtn.setAttribute('aria-label', 'Xoay camera Auto 360 sang phải 2 độ');
         nudgeRightBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          const ck = (card.dataset && card.dataset.cvat3dproCamKey) || camKey;
-          nudgeCameraAutoYaw(ck, ev.shiftKey ? 3 : 15);
+          const step = ev.shiftKey ? 0.5 : (ev.altKey ? 10 : 2);
+          nudgeCameraAutoYaw(resolveGroupCamKey(), step);
         });
 
         const toggleBtn = document.createElement('button');
@@ -390,8 +522,8 @@
           syncHeaderControlLabels(cycleProjMode());
         });
 
-        group.append(nudgeLeftBtn, nudgeRightBtn, toggleBtn, modeBtn);
-        header.appendChild(group);
+        group.append(nudgeLeftBtn, yawInput, nudgeRightBtn, toggleBtn, modeBtn);
+        ctrlHost.appendChild(group);
         syncHeaderControlLabels(getProjMode());
       }
     }
@@ -409,8 +541,21 @@
     if (!origCanvas) {
       origCanvas = card.querySelector('canvas:not(.cvat3dpro-proj2d-canvas):not(.cvat-cuboid-projection-overlay)');
     }
-    if (!origCanvas || origCanvas.width <= 0 || origCanvas.height <= 0) return null;
-    return origCanvas;
+    if (origCanvas && origCanvas.width > 0 && origCanvas.height > 0) {
+      return origCanvas;
+    }
+    let origImg = null;
+    try {
+      origImg = card.querySelector(':scope > img, img');
+    } catch {
+      origImg = card.querySelector('img');
+    }
+    if (origImg) {
+      const iw = origImg.naturalWidth || origImg.width || 0;
+      const ih = origImg.naturalHeight || origImg.height || 0;
+      if (iw > 0 && ih > 0) return origImg;
+    }
+    return null;
   }
 
   function clearStaleOverlays(rootEl, clearHeaderControls) {
@@ -430,60 +575,73 @@
     );
   }
 
-  function inspectCardContextReactState(card, exactCamsMap) {
+  function inspectCardContextReactState(card, exactCamsMap, preferredCamKey = '') {
     if (!card) return null;
     for (const k of Object.keys(card)) {
       if (!k.startsWith('__reactFiber$')) continue;
       let f = card[k];
       let depth = 0;
-      while (f && depth < 10) {
+      while (f && depth < 14) {
         depth++;
+        const hookList = [];
         let ms = f.memoizedState;
         let step = 0;
-        while (ms && step < 12) {
+        while (ms && step < 24) {
           step++;
-          const val = ms.memoizedState;
-          if (val && typeof val === 'object' && !Array.isArray(val)) {
-            const sortedRawKeys = Object.keys(val).sort();
-            if (sortedRawKeys.length >= 2 && sortedRawKeys.length <= 32) {
-              const first = val[sortedRawKeys[0]];
-              if (first && typeof first === 'object' && typeof first.width === 'number' && typeof first.height === 'number') {
-                const camKeys = sortedRawKeys.map((name, idx) => (
-                  M.extractCameraKey(name, exactCamsMap) || `cam${String(idx + 1).padStart(2, '0')}`
-                ));
-                const imageSizes = {};
-                sortedRawKeys.forEach((name, idx) => {
-                  const img = val[name];
-                  if (img && typeof img.width === 'number' && typeof img.height === 'number') {
-                    imageSizes[camKeys[idx]] = [img.width, img.height];
-                  }
-                });
-                let offsetMs = ms.next;
-                let offStep = 0;
-                let offset = null;
-                let setOffset = null;
-                while (offsetMs && offStep < 5) {
-                  offStep++;
-                  const ov = offsetMs.memoizedState;
-                  if (
-                    typeof ov === 'number' &&
-                    Number.isInteger(ov) &&
-                    ov >= 0 &&
-                    ov < sortedRawKeys.length &&
-                    offsetMs.queue &&
-                    typeof offsetMs.queue.dispatch === 'function'
-                  ) {
-                    offset = ov;
-                    setOffset = offsetMs.queue.dispatch;
-                    break;
-                  }
-                  offsetMs = offsetMs.next;
-                }
-                return { sortedRawKeys, camKeys, imageSizes, offset, setOffset };
-              }
+          hookList.push(ms);
+          ms = ms.next;
+        }
+        for (let hi = 0; hi < hookList.length; hi++) {
+          const val = hookList[hi].memoizedState;
+          if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+          const sortedRawKeys = Object.keys(val).sort();
+          if (sortedRawKeys.length < 2 || sortedRawKeys.length > 32) continue;
+          const first = val[sortedRawKeys[0]];
+          if (!first || typeof first !== 'object' || typeof first.width !== 'number' || typeof first.height !== 'number') continue;
+
+          const camKeys = sortedRawKeys.map((name, idx) => (
+            M.extractCameraKey(name, exactCamsMap) || `cam${String(idx + 1).padStart(2, '0')}`
+          ));
+          const imageSizes = {};
+          sortedRawKeys.forEach((name, idx) => {
+            const img = val[name];
+            if (img && typeof img.width === 'number' && typeof img.height === 'number') {
+              imageSizes[camKeys[idx]] = [img.width, img.height];
+            }
+          });
+
+          const offsetCandidates = [];
+          for (let oi = 0; oi < hookList.length; oi++) {
+            if (oi === hi) continue;
+            const oh = hookList[oi];
+            const ov = oh.memoizedState;
+            if (
+              typeof ov === 'number' &&
+              Number.isInteger(ov) &&
+              ov >= 0 &&
+              ov < sortedRawKeys.length &&
+              oh.queue &&
+              typeof oh.queue.dispatch === 'function'
+            ) {
+              offsetCandidates.push({ oi, ov, dispatch: oh.queue.dispatch });
             }
           }
-          ms = ms.next;
+
+          let chosen = null;
+          if (preferredCamKey) {
+            chosen = offsetCandidates.find((c) => camKeys[c.ov] === preferredCamKey) || null;
+          }
+          if (!chosen) {
+            chosen = offsetCandidates.find((c) => c.oi > hi) || offsetCandidates[0] || null;
+          }
+
+          return {
+            sortedRawKeys,
+            camKeys,
+            imageSizes,
+            offset: chosen ? chosen.ov : null,
+            setOffset: chosen ? chosen.dispatch : null,
+          };
         }
         f = f.return;
       }
@@ -550,7 +708,14 @@
       return { camCal: exact, source: 'exact' };
     }
     if (!exactCamsMap && allowAuto360 && !hasHostProj && camKey) {
-      const spec = M.inferAuto360CameraSpec(camKey, idx, totalCams, rigList, frameFilename);
+      const spec = M.inferAuto360CameraSpec(
+        camKey,
+        idx,
+        totalCams,
+        rigList,
+        frameFilename,
+        settings.auto360RigPreset || 'auto',
+      );
       const camOffsets = settings.auto360CamOffsets && typeof settings.auto360CamOffsets === 'object'
         ? settings.auto360CamOffsets
         : {};
@@ -611,6 +776,63 @@
     document.querySelectorAll('.cvat3dpro-cam-hit-badge').forEach((el) => el.remove());
   }
 
+  function setCardZoneCssVar(card, hex) {
+    if (!card || !card.style) return;
+    if (typeof card.style.setProperty === 'function') {
+      if (hex) card.style.setProperty('--c3p-zone-color', hex);
+      else if (typeof card.style.removeProperty === 'function') card.style.removeProperty('--c3p-zone-color');
+      else card.style['--c3p-zone-color'] = '';
+    } else {
+      card.style['--c3p-zone-color'] = hex || '';
+    }
+  }
+
+  function clearAllCameraZoneTags() {
+    document.querySelectorAll('.cvat3dpro-cam-zone-tagged').forEach((el) => {
+      toggleElClass(el, 'cvat3dpro-cam-zone-tagged', false);
+      setCardZoneCssVar(el, '');
+    });
+    document.querySelectorAll('.cvat3dpro-cam-zone-pill').forEach((el) => el.remove());
+  }
+
+  function applyCardZoneTag(card, zoneEntry, enabled, isGallery) {
+    if (!card) return;
+    const existingPill = card.querySelector('.cvat3dpro-cam-zone-pill');
+    if (!enabled || !zoneEntry || !zoneEntry.color) {
+      toggleElClass(card, 'cvat3dpro-cam-zone-tagged', false);
+      setCardZoneCssVar(card, '');
+      if (existingPill) existingPill.remove();
+      return;
+    }
+
+    setCardZoneCssVar(card, zoneEntry.color);
+    toggleElClass(card, 'cvat3dpro-cam-zone-tagged', true);
+
+    if (isGallery) {
+      if (existingPill) existingPill.remove();
+      return;
+    }
+
+    const pill = existingPill || document.createElement('span');
+    pill.className = `cvat3dpro-cam-zone-pill${zoneEntry.isActive ? ' is-active' : ''}`;
+    pill.title = `Vùng màu 3D tương ứng camera ${zoneEntry.camKey}`;
+    let dot = pill.querySelector('.cvat3dpro-cam-zone-dot');
+    let txt = pill.querySelector('.cvat3dpro-cam-zone-txt');
+    if (!dot || !txt) {
+      pill.textContent = '';
+      dot = document.createElement('span');
+      dot.className = 'cvat3dpro-cam-zone-dot';
+      txt = document.createElement('span');
+      txt.className = 'cvat3dpro-cam-zone-txt';
+      pill.append(dot, txt);
+    }
+    dot.style.backgroundColor = zoneEntry.color;
+    txt.textContent = zoneEntry.shortLabel || zoneEntry.camKey.toUpperCase();
+    if (!existingPill) {
+      card.appendChild(pill);
+    }
+  }
+
   function applyCardHighlightState(card, status, isGallery, activeCuboid) {
     if (!card) return;
     const isHit = status === 'primary' || status === 'hit';
@@ -646,7 +868,7 @@
       return false;
     }
     const idPart = activeCuboid.clientID !== null && activeCuboid.clientID !== undefined ? activeCuboid.clientID : 'live';
-    const promoSig = `${rt.frameFilename || ''}|${idPart}`;
+    const promoSig = `${rt.frameFilename || ''}|${idPart}|${calibVersion}|${settings.auto360RigPreset || 'auto'}|${settings.auto360YawOffsetDeg || 0}`;
     if (promoSig === lastPromotedSig) return false;
     lastPromotedSig = promoSig;
 
@@ -663,21 +885,52 @@
     const topCard = nodeArr[topIdx];
     const topKey = cardKeys[topIdx];
     const bestKey = ranking.bestCamKey;
-    if (topKey === bestKey) return false;
 
-    const topState = inspectCardContextReactState(topCard, exactCamsMap);
-    const bestOffset = topState && topState.setOffset ? topState.camKeys.indexOf(bestKey) : -1;
-    if (bestOffset >= 0 && topState.offset !== null && topState.camKeys[topState.offset] === topKey) {
-      const matchIdx = cardKeys.findIndex((k, idx) => idx !== topIdx && k === bestKey);
-      if (matchIdx >= 0) {
-        const matchState = inspectCardContextReactState(nodeArr[matchIdx], exactCamsMap);
-        if (matchState && matchState.setOffset && matchState.camKeys[matchState.offset] === bestKey) {
+    let changed = false;
+    let swappedIdx = -1;
+    if (topKey !== bestKey) {
+      const topState = inspectCardContextReactState(topCard, exactCamsMap, topKey);
+      const bestOffset = topState && topState.setOffset ? topState.camKeys.indexOf(bestKey) : -1;
+      if (bestOffset >= 0 && topState.offset !== bestOffset) {
+        const matchIdx = cardKeys.findIndex((k, idx) => idx !== topIdx && k === bestKey);
+        if (matchIdx >= 0 && topState.offset !== null) {
+          const matchState = inspectCardContextReactState(nodeArr[matchIdx], exactCamsMap, bestKey);
+          if (matchState && matchState.setOffset && matchState.camKeys[matchState.offset] === bestKey) {
+            topState.setOffset(bestOffset);
+            matchState.setOffset(topState.offset);
+            swappedIdx = matchIdx;
+            changed = true;
+          }
+        }
+        if (!changed) {
           topState.setOffset(bestOffset);
-          matchState.setOffset(topState.offset);
-          return true;
+          changed = true;
         }
       }
-      topState.setOffset(bestOffset);
+    }
+
+    if (orderList.length >= 2 && ranking.visibleKeys && ranking.visibleKeys.length >= 2) {
+      const secondIdx = orderList[1].idx;
+      const secondKey = ranking.visibleKeys[1];
+      const curSecondKey = cardKeys[secondIdx];
+      const alreadyShownElsewhere = cardKeys.some((k, idx) => idx !== secondIdx && k === secondKey);
+      if (
+        secondIdx !== swappedIdx &&
+        secondKey !== bestKey &&
+        curSecondKey !== secondKey &&
+        !ranking.visibleKeys.includes(curSecondKey) &&
+        !alreadyShownElsewhere
+      ) {
+        const secState = inspectCardContextReactState(nodeArr[secondIdx], exactCamsMap, curSecondKey);
+        const secOffset = secState && secState.setOffset ? secState.camKeys.indexOf(secondKey) : -1;
+        if (secOffset >= 0 && secState.offset !== secOffset) {
+          secState.setOffset(secOffset);
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
       return true;
     }
 
@@ -706,6 +959,42 @@
       }
     }
     return false;
+  }
+
+  function resolveGroundFor2DRings(rt) {
+    let groundZ = -1.73;
+    let surface = null;
+    let pointCount = 0;
+    try {
+      if (
+        rt &&
+        rt.canvasInstance &&
+        typeof B.findCanvas3DViewsAndObjects === 'function' &&
+        typeof B.findPointsObjectsInScene === 'function'
+      ) {
+        const views = B.findCanvas3DViewsAndObjects(rt.canvasInstance);
+        const scene = views && views.perspective && views.perspective.scene;
+        const pointsObjs = scene ? B.findPointsObjectsInScene(scene) : [];
+        const mainPts = pointsObjs && pointsObjs[0];
+        const posAttr = mainPts && mainPts.geometry && mainPts.geometry.attributes && mainPts.geometry.attributes.position;
+        if (posAttr && posAttr.array && posAttr.array.length >= 9) {
+          pointCount = Math.floor(posAttr.array.length / 3);
+          let gz = cachedGroundZByGeom.get(posAttr);
+          if (!Number.isFinite(gz)) {
+            gz = typeof M.estimateGroundZ === 'function' ? M.estimateGroundZ(posAttr.array) : -1.73;
+            cachedGroundZByGeom.set(posAttr, gz);
+          }
+          if (Number.isFinite(gz)) groundZ = gz;
+          if (typeof M.getCachedGroundSurface === 'function') {
+            const surf = M.getCachedGroundSurface(posAttr.array);
+            if (surf && surf.ok) surface = surf;
+          }
+        }
+      }
+    } catch {
+      // fallback to default ego ground height (-1.73 m)
+    }
+    return { groundZ, surface, pointCount };
   }
 
   function renderAllNow() {
@@ -738,6 +1027,7 @@
 
     let usedExact = false;
     let usedAuto360 = false;
+    let usedHostProj = false;
     const seenCardKeys = [];
 
     const mainCards = Array.from(document.querySelectorAll('.cvat-context-image-wrapper'));
@@ -761,7 +1051,7 @@
         }
         const oc = findOrigContextCanvas(list[i]);
         if (oc && keys[i]) {
-          rigImageSizes[keys[i]] = [oc.width, oc.height];
+          rigImageSizes[keys[i]] = [oc.naturalWidth || oc.width, oc.naturalHeight || oc.height];
         }
         if (keys[i]) discoveredRig.add(keys[i]);
       }
@@ -775,19 +1065,20 @@
 
     let activeRanking = null;
     let promotedNow = false;
-    if (mode !== 'off' && activeCuboid) {
-      const rigCamsByKey = {};
+    const rigCamsByKey = {};
+    if (mode !== 'off' && allRigKeys.length > 0) {
       const rigList = allRigKeys.length > 1 ? allRigKeys : mainKeys;
       const totalCams = Math.max(mainCards.length, allRigKeys.length, Number(rt.relatedFiles) || 0);
-      const anyHostProj = mainCards.some((c) => cardHasHostProjectionOverlay(c));
       allRigKeys.forEach((ck, i) => {
         const sz = rigImageSizes[ck] || [1920, 1020];
         const res = resolveCamCalibForKey(
           ck, i, totalCams, rigList, sz[0], sz[1],
-          exactCamsMap, settings, rt.frameFilename, allowAuto360, anyHostProj,
+          exactCamsMap, settings, rt.frameFilename, allowAuto360, false,
         );
         if (res.camCal) rigCamsByKey[ck] = res.camCal;
       });
+    }
+    if (mode !== 'off' && activeCuboid) {
       activeRanking = M.rankCamerasForCuboid(activeCuboid, rigCamsByKey);
       promotedNow = promoteActiveCameraToTop(mainCards, mainKeys, exactCamsMap, settings, rt, activeCuboid, activeRanking);
       if (promotedNow) {
@@ -795,6 +1086,21 @@
       }
     } else if (!activeCuboid) {
       lastPromotedSig = '';
+    }
+
+    latestCameraZones = (mode !== 'off' && Object.keys(rigCamsByKey).length > 0 && typeof M.buildCameraGroundZones === 'function')
+      ? M.buildCameraGroundZones(rigCamsByKey, activeRanking ? activeRanking.bestCamKey : null)
+      : null;
+
+    const showZoneTags = Boolean(
+      settings.showGroundPlane &&
+      settings.groundCameraZones !== false &&
+      latestCameraZones &&
+      latestCameraZones.sectors &&
+      latestCameraZones.sectors.length > 0,
+    );
+    if (!showZoneTags) {
+      clearAllCameraZoneTags();
     }
 
     const highlightEnabled = mode !== 'off' && activeCuboid && settings.highlightActiveCameraCard !== false;
@@ -805,6 +1111,9 @@
     const activeMainKeys = promotedNow
       ? mainCards.map((card, idx) => detectCamKeyForCard(card, exactCamsMap, false) || `cam${String(idx + 1).padStart(2, '0')}`)
       : mainKeys;
+
+    const drawRings2D = mode !== 'off' && settings.showRangeRings2D !== false && typeof M.drawProjectedRangeRingsOnCanvas === 'function';
+    const groundInfo = drawRings2D ? resolveGroundFor2DRings(rt) : null;
 
     const renderCards = (nodeArr, cardKeys, isGallery) => {
       const rigList = allRigKeys.length > 1 ? allRigKeys : cardKeys;
@@ -817,14 +1126,31 @@
         if (!isGallery && camKey && !seenCardKeys.includes(camKey)) {
           seenCardKeys.push(camKey);
         }
+        if (hasHostProj) usedHostProj = true;
+
+        if (showZoneTags && latestCameraZones && latestCameraZones.byCamKey) {
+          applyCardZoneTag(card, latestCameraZones.byCamKey[camKey] || null, true, isGallery);
+        } else {
+          applyCardZoneTag(card, null, false, isGallery);
+        }
+
+        if (highlightEnabled && activeRanking) {
+          const status = camKey === activeRanking.bestCamKey
+            ? 'primary'
+            : (activeRanking.byCam[camKey] ? 'hit' : 'none');
+          applyCardHighlightState(card, status, isGallery, activeCuboid);
+        }
+
         const totalCams = Math.max(nodeArr.length, allRigKeys.length, Number(rt.relatedFiles) || 0);
+        const origW = origCanvas.naturalWidth || origCanvas.width;
+        const origH = origCanvas.naturalHeight || origCanvas.height;
         const res = resolveCamCalibForKey(
           camKey,
           idx,
           totalCams,
           rigList,
-          origCanvas.width,
-          origCanvas.height,
+          origW,
+          origH,
           exactCamsMap,
           settings,
           rt.frameFilename,
@@ -837,15 +1163,7 @@
         if (mode === 'off' || !res.camCal) {
           const clearControls = !exactCamsMap && (!allowAuto360 || hasHostProj);
           clearStaleOverlays(card, clearControls);
-          if (highlightEnabled) applyCardHighlightState(card, 'none', isGallery, activeCuboid);
           return;
-        }
-
-        if (highlightEnabled && activeRanking) {
-          const status = camKey === activeRanking.bestCamKey
-            ? 'primary'
-            : (activeRanking.byCam[camKey] ? 'hit' : 'none');
-          applyCardHighlightState(card, status, isGallery, activeCuboid);
         }
 
         const canvasHost = origCanvas.parentElement || card;
@@ -856,6 +1174,24 @@
 
         const rectW = typeof overlay.getBoundingClientRect === 'function' ? overlay.getBoundingClientRect().width : 0;
         const compact = isGallery || (rectW > 0 && rectW < 520);
+        if (drawRings2D && groundInfo) {
+          M.drawProjectedRangeRingsOnCanvas(
+            ctx,
+            overlay.width,
+            overlay.height,
+            res.camCal,
+            {
+              radii: settings.rangeRingRadii,
+              groundZ: groundInfo.groundZ,
+              groundZOffset: Number(settings.rangeRingGroundZOffset) || 0,
+              surface: groundInfo.surface,
+              displayWidth: rectW,
+              compact,
+              showLabels: !isGallery,
+              ringOpacity: isGallery ? 0.65 : 0.88,
+            },
+          );
+        }
         const hits = M.drawProjectedCuboidsOnCanvas(
           ctx,
           overlay.width,
@@ -891,7 +1227,7 @@
     });
 
     activeCamKeysSnapshot = seenCardKeys;
-    activeCalibSource = usedExact ? 'exact' : (usedAuto360 ? 'auto360' : 'none');
+    activeCalibSource = usedExact ? 'exact' : (usedAuto360 ? 'auto360' : (usedHostProj ? 'host' : 'none'));
     if (activeCalibSource !== 'none') {
       syncHeaderControlLabels(mode, activeCalibSource);
     }
@@ -937,7 +1273,9 @@
           const r = typeof oc.getBoundingClientRect === 'function' ? oc.getBoundingClientRect() : null;
           const rSig = r ? `${Math.round(r.left)}:${Math.round(r.top)}:${Math.round(r.width)}:${Math.round(r.height)}` : '0';
           const camKey = detectCamKeyForCard(card, null, isGallery) || `cam${idx + 1}`;
-          canvasSig += `${camKey}@${oc.width}x${oc.height}[${rSig}]:${cardHasHostProjectionOverlay(card) ? 1 : 0}:${ov ? 1 : 0},`;
+          const ocW = oc.naturalWidth || oc.width;
+          const ocH = oc.naturalHeight || oc.height;
+          canvasSig += `${camKey}@${ocW}x${ocH}[${rSig}]:${cardHasHostProjectionOverlay(card) ? 1 : 0}:${ov ? 1 : 0},`;
         }
       });
     };
@@ -945,7 +1283,12 @@
     appendCanvasSig(gallery, true);
 
     const camOffsetsSig = settings.auto360CamOffsets ? JSON.stringify(settings.auto360CamOffsets) : '';
-    return `${rt.frameFilename || ''}|${rt.relatedFiles || 0}|${rt.activatedStateID}|${hoveredClientID}|${mode}|${calibVersion}|${settings.auto360Fallback !== false ? 1 : 0}|${settings.auto360FovDeg}|${settings.auto360YawOffsetDeg}|${settings.auto360PitchDeg}|${camOffsetsSig}|${selectedOnly ? 1 : 0}|${settings.showDistanceToEgo ? 1 : 0}|${settings.highlightOutOfRangeM}|${settings.highlightActiveCameraCard !== false ? 1 : 0}|${settings.autoFocusActiveCamera !== false ? 1 : 0}|${canvasSig}|${boxSig}`;
+    const rings2DOn = settings.showRangeRings2D !== false ? 1 : 0;
+    const radiiSig = Array.isArray(settings.rangeRingRadii) ? settings.rangeRingRadii.join(',') : '';
+    const zOffSig = Math.round((Number(settings.rangeRingGroundZOffset) || 0) * 100);
+    const gInfo = rings2DOn ? resolveGroundFor2DRings(rt) : null;
+    const gSig = gInfo ? `${Math.round(gInfo.groundZ * 100)}:${gInfo.pointCount}` : '0';
+    return `${rt.frameFilename || ''}|${rt.relatedFiles || 0}|${rt.activatedStateID}|${hoveredClientID}|${mode}|${calibVersion}|${settings.auto360Fallback !== false ? 1 : 0}|${settings.auto360RigPreset || 'auto'}|${settings.auto360FovDeg}|${settings.auto360YawOffsetDeg}|${settings.auto360PitchDeg}|${camOffsetsSig}|${selectedOnly ? 1 : 0}|${settings.showDistanceToEgo ? 1 : 0}|${settings.highlightOutOfRangeM}|${settings.highlightActiveCameraCard !== false ? 1 : 0}|${settings.autoFocusActiveCamera !== false ? 1 : 0}|${settings.showGroundPlane ? 1 : 0}|${settings.groundCameraZones !== false ? 1 : 0}|${rings2DOn}|${radiiSig}|${zOffSig}|${gSig}|${canvasSig}|${boxSig}`;
   }
 
   function syncIfDirty(store) {
@@ -1017,8 +1360,10 @@
     if (parsedFiles === 0) return null;
     const nextStore = { defaultCameras, bySeq: mergedBySeq };
     storedCalib = nextStore;
+    remoteBridgeBackoffUntilMs = 0;
     calibVersion++;
     await B.storageSet({ [B.CALIB_MEM_KEY]: nextStore });
+    logProjAction('proj2d_calib_import', { parsedFiles, seqCount: Object.keys(mergedBySeq).length });
     renderAllNow();
     return getCalibSummary();
   }
@@ -1027,6 +1372,7 @@
     storedCalib = null;
     remoteCalibCache.clear();
     remoteFailUntilMap.clear();
+    remoteBridgeBackoffUntilMs = 0;
     calibVersion++;
     await B.storageSet({ [B.CALIB_MEM_KEY]: null });
     renderAllNow();
@@ -1043,6 +1389,7 @@
       calibBridgeUrl = (updated.cvat3dpro_calib_url || B.CALIB_URL_DEFAULT).replace(/\/+$/, '');
       remoteCalibCache.clear();
       remoteFailUntilMap.clear();
+      remoteBridgeBackoffUntilMs = 0;
       calibVersion++;
       renderAllNow();
     }
@@ -1118,7 +1465,9 @@
     livePreviewState = null;
     activeCamKeysSnapshot = [];
     lastPromotedSig = '';
+    latestCameraZones = null;
     clearAllCameraHighlights();
+    clearAllCameraZoneTags();
     window.removeEventListener(B.SETTINGS_EVENT, onSettingsOrModeChanged);
     window.removeEventListener('cvat:vf3d-proj-mode', onSettingsOrModeChanged);
     window.removeEventListener('cvat:3d-live-preview', onLivePreviewEvent);
@@ -1145,6 +1494,7 @@
     syncIfDirty,
     getCalibSource: () => activeCalibSource,
     getActiveCameraKeys: () => [...activeCamKeysSnapshot],
+    getCameraGroundZones: () => latestCameraZones,
     getProjMode,
     setProjMode,
     cycleProjMode,

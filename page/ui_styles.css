@@ -22,12 +22,33 @@ canvas.cvat3dpro-proj2d-canvas {
   z-index: 4;
 }
 
+.cvat-context-image-wrapper > .cvat-context-image-header {
+  overflow: visible !important;
+}
+
+.cvat-context-image-wrapper > .cvat-context-image-header > .cvat-context-image-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .cvat3dpro-proj-controls {
-  margin-left: auto;
-  margin-right: 4px;
+  position: absolute;
+  top: 36px;
+  right: 6px;
+  z-index: 8;
+  margin: 0;
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: rgba(9, 14, 26, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
+  pointer-events: auto;
 }
 
 .cvat3dpro-proj-toggle,
@@ -86,7 +107,7 @@ canvas.cvat3dpro-proj2d-canvas {
   width: max-content;
   max-width: calc(100% - 16px);
   box-sizing: border-box;
-  overflow: hidden;
+  overflow: visible;
   border-radius: 14px;
   background: rgba(9, 14, 26, 0.92);
   backdrop-filter: blur(12px);
@@ -106,7 +127,43 @@ canvas.cvat3dpro-proj2d-canvas {
   padding: 3px 5px;
 }
 
+.cvat3dpro-dock.is-dragging {
+  cursor: grabbing;
+  border-color: rgba(56, 189, 248, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 12px 30px rgba(0, 0, 0, 0.72);
+}
+
+.cvat3dpro-dock-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 20px;
+  padding: 0 1px;
+  border-radius: 5px;
+  color: rgba(148, 163, 184, 0.75);
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: -1px;
+  cursor: grab;
+  user-select: none;
+  flex-shrink: 0;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.cvat3dpro-dock-drag-handle:hover {
+  color: #7dd3fc;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.cvat3dpro-dock-drag-handle:active {
+  cursor: grabbing;
+}
+
 .cvat3dpro-dock-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -168,6 +225,7 @@ canvas.cvat3dpro-proj2d-canvas {
 }
 
 .cvat3dpro-dock-toggle {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -188,6 +246,39 @@ canvas.cvat3dpro-proj2d-canvas {
 .cvat3dpro-dock-toggle:hover {
   background: #0284c7;
   color: #fff;
+}
+
+.cvat3dpro-qa-badge {
+  position: absolute;
+  top: -7px;
+  right: -6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #ffffff;
+  border: 1.5px solid #090e1a;
+  box-shadow: 0 2px 6px rgba(239, 68, 68, 0.55);
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 2;
+  font-variant-numeric: tabular-nums;
+}
+
+.cvat3dpro-qa-badge.is-other-frame {
+  background: #f59e0b;
+  color: #090e1a;
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.5);
+}
+
+.cvat3dpro-qa-badge.is-hidden {
+  display: none;
 }
 
 .cvat3dpro-dock-toast {
@@ -260,6 +351,8 @@ canvas.cvat3dpro-proj2d-canvas {
 .cvat3dpro-brand-pill {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   gap: 4px;
   padding: 1px 7px;
   border-radius: 999px;
@@ -288,15 +381,16 @@ canvas.cvat3dpro-proj2d-canvas {
 .cvat3dpro-tab-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   border: none;
   background: transparent;
   color: inherit;
   border-radius: 999px;
-  padding: 0 8px;
+  padding: 0 6px;
   height: 17px;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.18s var(--c3p-ease);
 }
@@ -312,10 +406,29 @@ canvas.cvat3dpro-proj2d-canvas {
   border-radius: 50%;
   background: #f59e0b;
   display: inline-block;
+  flex-shrink: 0;
 }
 
 .cvat3dpro-dot.ok {
   background: #10b981;
+}
+
+@keyframes cvat3dproPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.cvat3dpro-dot.rec {
+  background: #10b981;
+  animation: cvat3dproPulse 1.8s ease-in-out infinite;
+}
+
+.cvat3dpro-dot.idle {
+  background: #f59e0b;
+}
+
+.cvat3dpro-dot.paused {
+  background: #94a3b8;
 }
 
 .cvat3dpro-reset-mini {
@@ -1137,14 +1250,6 @@ body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-sidebar .ant-select-sel
   background: rgba(6, 182, 212, 0.12);
 }
 
-.cvat3dpro-proj-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  margin-left: auto;
-  margin-right: 4px;
-}
-
 .cvat3dpro-proj-nudge {
   display: none;
   align-items: center;
@@ -1169,6 +1274,47 @@ body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-sidebar .ant-select-sel
   background: #0284c7;
   color: #ffffff;
   border-color: #38bdf8;
+}
+
+.cvat3dpro-proj-yaw-input {
+  display: none;
+  width: 34px;
+  height: 18px;
+  padding: 0 2px;
+  margin: 0;
+  border-radius: 3px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.85);
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  outline: none;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.cvat3dpro-proj-controls.is-auto .cvat3dpro-proj-yaw-input {
+  display: inline-block;
+}
+
+.cvat3dpro-proj-yaw-input::-webkit-outer-spin-button,
+.cvat3dpro-proj-yaw-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.cvat3dpro-proj-yaw-input:focus {
+  border-color: #38bdf8;
+  color: #38bdf8;
+  background: rgba(9, 14, 26, 0.96);
+}
+
+.cvat3dpro-proj-yaw-input.is-offset {
+  border-color: rgba(250, 204, 21, 0.72);
+  color: #fde047;
 }
 
 @keyframes cvat3dproCamGlow {
@@ -1265,4 +1411,237 @@ body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-sidebar .ant-select-sel
 
 .cvat-context-image-gallery-items.cvat3dpro-gallery-reordered > .cvat-context-image-gallery-item.cvat3dpro-cam-primary {
   order: -10;
+}
+
+.cvat-context-image-wrapper.cvat3dpro-cam-zone-tagged > .cvat-context-image-header {
+  box-shadow: inset 0 3px 0 0 var(--c3p-zone-color, #38bdf8);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--c3p-zone-color, #38bdf8) 18%, transparent),
+    transparent 65%
+  );
+}
+
+.cvat-context-image-gallery-item.cvat3dpro-cam-zone-tagged {
+  box-shadow: inset 0 3px 0 0 var(--c3p-zone-color, #38bdf8);
+}
+
+.cvat3dpro-cam-zone-pill {
+  position: absolute;
+  bottom: 6px;
+  left: 6px;
+  z-index: 6;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(9, 14, 26, 0.86);
+  border: 1px solid var(--c3p-zone-color, #38bdf8);
+  color: #f8fafc;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.cvat3dpro-cam-zone-pill.is-active {
+  box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.65), 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+
+.cvat3dpro-cam-zone-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+ * Tab 3 (Log): Work Time & Action Telemetry Dashboard
+ * ============================================================================ */
+.cvat3dpro-log-card {
+  padding: 6px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  background: rgba(14, 165, 233, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cvat3dpro-drawer .cvat3dpro-log-card {
+  background: rgba(15, 23, 42, 0.65);
+  border-color: rgba(56, 189, 248, 0.34);
+}
+
+.cvat3dpro-log-status {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.cvat3dpro-log-status.is-active {
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.cvat3dpro-log-status.is-idle,
+.cvat3dpro-log-status.is-away {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.cvat3dpro-log-status.is-paused,
+.cvat3dpro-log-status.is-disabled {
+  background: rgba(148, 163, 184, 0.16);
+  color: #64748b;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+.cvat3dpro-drawer .cvat3dpro-log-status.is-active { color: #34d399; }
+.cvat3dpro-drawer .cvat3dpro-log-status.is-idle,
+.cvat3dpro-drawer .cvat3dpro-log-status.is-away { color: #fbbf24; }
+.cvat3dpro-drawer .cvat3dpro-log-status.is-paused,
+.cvat3dpro-drawer .cvat3dpro-log-status.is-disabled { color: #94a3b8; }
+
+.cvat3dpro-log-timer {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #0284c7;
+}
+
+.cvat3dpro-drawer .cvat3dpro-log-timer {
+  color: #7dd3fc;
+}
+
+.cvat3dpro-log-meta {
+  font-size: 10px;
+  opacity: 0.82;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cvat3dpro-log-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.cvat3dpro-log-kpi {
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.cvat3dpro-drawer .cvat3dpro-log-kpi {
+  background: rgba(30, 41, 59, 0.65);
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+.cvat3dpro-log-kpi-lbl {
+  font-size: 9.5px;
+  opacity: 0.72;
+  line-height: 1.1;
+}
+
+.cvat3dpro-log-kpi-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cvat3dpro-log-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.cvat3dpro-log-actions .cvat3dpro-tag-btn {
+  flex: 1 1 auto;
+  justify-content: center;
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+.cvat3dpro-log-overview {
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.82;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.08);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cvat3dpro-log-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 3px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.04);
+}
+
+.cvat3dpro-drawer .cvat3dpro-log-feed {
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.cvat3dpro-log-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10px;
+  line-height: 1.3;
+  padding: 1px 3px;
+  border-radius: 3px;
+}
+
+.cvat3dpro-log-item:nth-child(odd) {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.cvat3dpro-log-item-main {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cvat3dpro-log-item-sub {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+
+.cvat3dpro-log-empty {
+  font-size: 10px;
+  opacity: 0.65;
+  text-align: center;
+  padding: 8px 4px;
 }

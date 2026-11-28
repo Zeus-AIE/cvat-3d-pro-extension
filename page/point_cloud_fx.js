@@ -361,6 +361,40 @@ if (uHighlightOn > 0.5) {
     return null;
   }
 
+  function applyGroundCamZoneUniforms(uniforms, zoneData, enabled) {
+    if (!uniforms || !uniforms.uCamZonesOn || !uniforms.uCamZoneCount) return;
+    const sectors = (enabled && zoneData && Array.isArray(zoneData.sectors)) ? zoneData.sectors : [];
+    const count = Math.min(8, sectors.length);
+    uniforms.uCamZoneCount.value = count;
+    uniforms.uCamZonesOn.value = count > 0 ? 1.0 : 0.0;
+    const geomArr = uniforms.uCamZoneGeom && uniforms.uCamZoneGeom.value;
+    const colArr = uniforms.uCamZoneCol && uniforms.uCamZoneCol.value;
+    if (!geomArr || !colArr) return;
+    for (let i = 0; i < 8; i++) {
+      const base = i * 4;
+      if (i < count) {
+        const s = sectors[i];
+        geomArr[base] = s.cosAz;
+        geomArr[base + 1] = s.sinAz;
+        geomArr[base + 2] = s.halfFovRad;
+        geomArr[base + 3] = 0.0;
+        colArr[base] = s.r01;
+        colArr[base + 1] = s.g01;
+        colArr[base + 2] = s.b01;
+        colArr[base + 3] = s.isActive ? 1.0 : 0.0;
+      } else {
+        geomArr[base] = 0.0;
+        geomArr[base + 1] = 0.0;
+        geomArr[base + 2] = 0.0;
+        geomArr[base + 3] = 0.0;
+        colArr[base] = 0.0;
+        colArr[base + 1] = 0.0;
+        colArr[base + 2] = 0.0;
+        colArr[base + 3] = 0.0;
+      }
+    }
+  }
+
   function patchGroundMaterialOnce(mat, initOpacity, initColorRgb, initGridOn, initGridDensity) {
     if (!mat) return null;
     if (shaderUniformsCache.has(mat)) return shaderUniformsCache.get(mat);
@@ -372,8 +406,12 @@ if (uHighlightOn > 0.5) {
       uGroundB: { value: cRgb.b01 },
       uGroundGridOn: { value: initGridOn ? 1.0 : 0.0 },
       uGroundGridDensity: { value: Math.max(0.25, Math.min(4.0, Number(initGridDensity) || 2.0)) },
+      uCamZonesOn: { value: 0.0 },
+      uCamZoneCount: { value: 0.0 },
+      uCamZoneGeom: { value: new Float32Array(32) },
+      uCamZoneCol: { value: new Float32Array(32) },
     };
-    mat.customProgramCacheKey = () => 'cvat3dpro_ground_v6';
+    mat.customProgramCacheKey = () => 'cvat3dpro_ground_v7';
     mat.onBeforeCompile = (shader) => {
       if (!shader || !shader.uniforms) return;
       shader.uniforms.uGroundOpacity = uniforms.uGroundOpacity;
@@ -382,6 +420,10 @@ if (uHighlightOn > 0.5) {
       shader.uniforms.uGroundB = uniforms.uGroundB;
       shader.uniforms.uGroundGridOn = uniforms.uGroundGridOn;
       shader.uniforms.uGroundGridDensity = uniforms.uGroundGridDensity;
+      shader.uniforms.uCamZonesOn = uniforms.uCamZonesOn;
+      shader.uniforms.uCamZoneCount = uniforms.uCamZoneCount;
+      shader.uniforms.uCamZoneGeom = uniforms.uCamZoneGeom;
+      shader.uniforms.uCamZoneCol = uniforms.uCamZoneCol;
       let vs = shader.vertexShader || '';
       if (!vs.includes('vC3pGPos')) {
         const vsHdr = 'attribute float aGroundFade;\nvarying vec3 vC3pGPos;\nvarying float vC3pGFade;\n';
@@ -399,7 +441,20 @@ if (uHighlightOn > 0.5) {
       }
       let fs = shader.fragmentShader || '';
       if (!fs.includes('uGroundOpacity')) {
-        const fsHdr = 'uniform float uGroundOpacity;\nuniform float uGroundR;\nuniform float uGroundG;\nuniform float uGroundB;\nuniform float uGroundGridOn;\nuniform float uGroundGridDensity;\nvarying vec3 vC3pGPos;\nvarying float vC3pGFade;\n';
+        const fsHdr = [
+          'uniform float uGroundOpacity;',
+          'uniform float uGroundR;',
+          'uniform float uGroundG;',
+          'uniform float uGroundB;',
+          'uniform float uGroundGridOn;',
+          'uniform float uGroundGridDensity;',
+          'uniform float uCamZonesOn;',
+          'uniform float uCamZoneCount;',
+          'uniform vec4 uCamZoneGeom[8];',
+          'uniform vec4 uCamZoneCol[8];',
+          'varying vec3 vC3pGPos;',
+          'varying float vC3pGFade;',
+        ].join('\n') + '\n';
         fs = fs.includes('#include <common>')
           ? fs.replace('#include <common>', `#include <common>\n${fsHdr}`)
           : `${fsHdr}${fs}`;
@@ -422,12 +477,45 @@ vec2 gMaj = abs(fract(pMaj - 0.5) - 0.5) / fwMaj;
 float lMaj = (1.0 - min(min(gMaj.x, gMaj.y), 1.0)) * gOn;
 float rDist = length(vC3pGPos.xy);
 float edgeFade = 1.0 - smoothstep(57.0, 63.0, rDist);
-vec3 baseCol = vec3(uGroundR, uGroundG, uGroundB) * diffuseColor.r;
+vec3 groundBaseRgb = vec3(uGroundR, uGroundG, uGroundB);
+float zoneSepLine = 0.0;
+float zoneAlphaBoost = 0.0;
+if (uCamZonesOn > 0.5 && uCamZoneCount > 0.5 && rDist > 1.25) {
+  vec2 gDir = vC3pGPos.xy / rDist;
+  float bestDot = -2.0;
+  float secondDot = -2.0;
+  vec3 bestZoneCol = groundBaseRgb;
+  float bestHalfFov = 1.0;
+  float bestActive = 0.0;
+  for (int i = 0; i < 8; i++) {
+    if (float(i) < uCamZoneCount - 0.5) {
+      vec4 zGeom = uCamZoneGeom[i];
+      float d = dot(gDir, zGeom.xy);
+      if (d > bestDot) {
+        secondDot = bestDot;
+        bestDot = d;
+        bestZoneCol = uCamZoneCol[i].rgb;
+        bestHalfFov = zGeom.z;
+        bestActive = uCamZoneCol[i].a;
+      } else if (d > secondDot) {
+        secondDot = d;
+      }
+    }
+  }
+  float ang1 = acos(clamp(bestDot, -1.0, 1.0));
+  float ang2 = uCamZoneCount > 1.5 ? acos(clamp(secondDot, -1.0, 1.0)) : 3.14159;
+  float boundDistM = (ang2 - ang1) * 0.5 * rDist;
+  zoneSepLine = (1.0 - smoothstep(0.04, 0.22, boundDistM)) * step(1.6, rDist);
+  float inFovGain = mix(0.68, 1.0, 1.0 - smoothstep(bestHalfFov - 0.05, bestHalfFov + 0.08, ang1));
+  groundBaseRgb = mix(bestZoneCol * inFovGain, vec3(1.0), bestActive * 0.16);
+  zoneAlphaBoost = bestActive * 0.14;
+}
+vec3 baseCol = groundBaseRgb * diffuseColor.r;
 vec3 lineHighlight = mix(baseCol, vec3(1.0), 0.72);
-float lineMix = clamp(lFine * 0.24 + lMed * 0.42 + lMaj * 0.65, 0.0, 0.85);
+float lineMix = clamp(lFine * 0.24 + lMed * 0.42 + lMaj * 0.65 + zoneSepLine * 0.85, 0.0, 0.90);
 diffuseColor.rgb = mix(baseCol, lineHighlight, lineMix);
 float baseAlphaScale = mix(0.84, 0.72, gOn);
-diffuseColor.a = clamp(uGroundOpacity * (baseAlphaScale + lFine * 0.24 + lMed * 0.36 + lMaj * 0.52), 0.0, 0.96) * edgeFade * clamp(vC3pGFade, 0.0, 1.0);
+diffuseColor.a = clamp(uGroundOpacity * (baseAlphaScale + zoneAlphaBoost + lFine * 0.24 + lMed * 0.36 + lMaj * 0.52 + zoneSepLine * 0.55), 0.0, 0.96) * edgeFade * clamp(vC3pGFade, 0.0, 1.0);
 `;
         if (fs.includes('#include <color_fragment>')) {
           fs = fs.replace('#include <color_fragment>', `#include <color_fragment>\n${fsBody}`);
@@ -465,6 +553,14 @@ diffuseColor.a = clamp(uGroundOpacity * (baseAlphaScale + lFine * 0.24 + lMed * 
     const gridOn = settings.showGroundGrid !== false;
     const gridDensity = Math.max(0.25, Math.min(4.0, Number(settings.groundGridDensity) || 2.0));
     const zOffset = Number(settings.rangeRingGroundZOffset) || 0;
+    const zonesOn = settings.groundCameraZones !== false;
+    const zoneData = (
+      zonesOn &&
+      window.__CVAT3DPRO_PROJ2D__ &&
+      typeof window.__CVAT3DPRO_PROJ2D__.getCameraGroundZones === 'function'
+    )
+      ? window.__CVAT3DPRO_PROJ2D__.getCameraGroundZones()
+      : null;
     const existing = Array.isArray(perspScene.children)
       ? perspScene.children.find((c) => c && c.name === GROUND_MESH_NAME)
       : null;
@@ -481,6 +577,7 @@ diffuseColor.a = clamp(uGroundOpacity * (baseAlphaScale + lFine * 0.24 + lMed * 
           if (uniforms.uGroundB) uniforms.uGroundB.value = gCol.b01;
           if (uniforms.uGroundGridOn) uniforms.uGroundGridOn.value = gridOn ? 1.0 : 0.0;
           if (uniforms.uGroundGridDensity) uniforms.uGroundGridDensity.value = gridDensity;
+          applyGroundCamZoneUniforms(uniforms, zoneData, zonesOn);
         } else if (existing.material.color && typeof existing.material.color.setHex === 'function') {
           existing.material.color.setHex(gCol.hexInt);
         }
@@ -522,7 +619,8 @@ diffuseColor.a = clamp(uGroundOpacity * (baseAlphaScale + lFine * 0.24 + lMed * 
         vertexColors: true,
       });
       try {
-        patchGroundMaterialOnce(gMat, targetOpacity, gCol, gridOn, gridDensity);
+        const initUniforms = patchGroundMaterialOnce(gMat, targetOpacity, gCol, gridOn, gridDensity);
+        applyGroundCamZoneUniforms(initUniforms, zoneData, zonesOn);
       } catch {
         // Basic translucent vertex-colored fallback works even without custom shader
         if (gMat.color && typeof gMat.color.setHex === 'function') gMat.color.setHex(gCol.hexInt);

@@ -10,15 +10,26 @@
   if (!M || !B) return;
 
   const DOCK_COLLAPSE_KEY = 'cvat3dpro_dock_collapsed';
+  const DOCK_POS_KEY = 'cvat3dpro_dock_pos';
   let activeStore = null;
   let editingRings = false;
   let drawerOpen = false;
   let sidebarTab = 'display'; // 'display' | 'proj2d'
   let dockCollapsed = false;
+  let dockCustomPos = null;
+  let activeDockDragCleanup = null;
   try {
     dockCollapsed = window.localStorage.getItem(DOCK_COLLAPSE_KEY) === '1';
+    const rawPos = window.localStorage.getItem(DOCK_POS_KEY);
+    if (rawPos) {
+      const parsedPos = JSON.parse(rawPos);
+      if (parsedPos && Number.isFinite(Number(parsedPos.x)) && Number.isFinite(Number(parsedPos.y))) {
+        dockCustomPos = { x: Math.round(Number(parsedPos.x)), y: Math.round(Number(parsedPos.y)) };
+      }
+    }
   } catch {
     dockCollapsed = false;
+    dockCustomPos = null;
   }
   let calibFileInput = null;
   let lastMountHost = null;
@@ -62,18 +73,16 @@
   function buildPanelDom(inDarkDrawer = false) {
     const s = B.getSettings();
     const host = B.detectHostAppearanceFeatures();
-    const hideProj2D = typeof B.isCvatOnlineHost === 'function' && B.isCvatOnlineHost();
-    if (hideProj2D && sidebarTab === 'proj2d') {
-      sidebarTab = 'display';
-    }
-    const proj = !hideProj2D ? window.__CVAT3DPRO_PROJ2D__ : null;
+    const proj = window.__CVAT3DPRO_PROJ2D__ || null;
     const projMode = proj ? proj.getProjMode() : '3d+2d';
     const calSum = proj ? proj.getCalibSummary() : { loaded: false, seqCount: 0, camCount: 0 };
+    const logger = window.__CVAT3DPRO_LOGGER__ || null;
+    const logSnap = logger && typeof logger.getLiveSnapshot === 'function' ? logger.getLiveSnapshot() : null;
 
     const root = document.createElement('div');
     root.className = 'cvat3dpro-panel';
 
-    // Compact Header: [3D Pro]  ([Hiển thị | 2D •] on local)  [↺]
+    // Compact Header: [3D Pro]  [Hiển thị | 2D • | Log •]  [↺]
     const hdr = document.createElement('div');
     hdr.className = 'cvat3dpro-hdr-bar';
 
@@ -92,36 +101,48 @@
       rerenderPanels();
     });
 
-    if (!hideProj2D) {
-      const tabWrap = document.createElement('div');
-      tabWrap.className = 'cvat3dpro-tabs';
-      tabWrap.setAttribute('role', 'tablist');
-      tabWrap.setAttribute('aria-label', 'Nhóm điều khiển 3D Pro');
+    const tabWrap = document.createElement('div');
+    tabWrap.className = 'cvat3dpro-tabs';
+    tabWrap.setAttribute('role', 'tablist');
+    tabWrap.setAttribute('aria-label', 'Nhóm điều khiển 3D Pro');
 
-      const mkTab = (id, label, showDot = false) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `cvat3dpro-tab-btn${sidebarTab === id ? ' active' : ''}`;
-        btn.setAttribute('role', 'tab');
-        btn.setAttribute('aria-selected', sidebarTab === id ? 'true' : 'false');
-        btn.textContent = label;
-        if (showDot) {
-          const dot = document.createElement('span');
-          dot.className = `cvat3dpro-dot${calSum.loaded ? ' ok' : ''}`;
-          dot.title = calSum.loaded ? 'Đã nạp calib.json offline' : 'Chưa nạp calib offline';
-          btn.appendChild(dot);
-        }
-        btn.addEventListener('click', () => {
-          sidebarTab = id;
-          rerenderPanels();
-        });
-        return btn;
-      };
-      tabWrap.append(mkTab('display', 'Hiển thị'), mkTab('proj2d', '2D', true));
-      hdr.append(brand, tabWrap, resetBtn);
-    } else {
-      hdr.append(brand, resetBtn);
-    }
+    const dotClassForLogState = (st) => {
+      if (st === 'active') return 'rec';
+      if (st === 'idle' || st === 'away') return 'idle';
+      return 'paused';
+    };
+
+    const mkTab = (id, label, dotMode = '') => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `cvat3dpro-tab-btn${sidebarTab === id ? ' active' : ''}`;
+      btn.dataset.tab = id;
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', sidebarTab === id ? 'true' : 'false');
+      btn.textContent = label;
+      if (dotMode === 'calib') {
+        const dot = document.createElement('span');
+        dot.className = `cvat3dpro-dot${calSum.loaded ? ' ok' : ''}`;
+        dot.title = calSum.loaded ? 'Đã nạp calib.json offline' : 'Chưa nạp calib offline';
+        btn.appendChild(dot);
+      } else if (dotMode === 'log') {
+        const dot = document.createElement('span');
+        const stName = logSnap ? logSnap.state : 'paused';
+        dot.className = `cvat3dpro-dot ${dotClassForLogState(stName)}`;
+        dot.dataset.role = 'log-tab-dot';
+        dot.title = stName === 'active'
+          ? 'Đang ghi thời gian & thao tác'
+          : (stName === 'idle' || stName === 'away' ? 'Đang tạm nghỉ / chờ thao tác' : 'Đang tạm dừng hoặc tắt log');
+        btn.appendChild(dot);
+      }
+      btn.addEventListener('click', () => {
+        sidebarTab = id;
+        rerenderPanels();
+      });
+      return btn;
+    };
+    tabWrap.append(mkTab('display', 'Hiển thị'), mkTab('proj2d', '2D', 'calib'), mkTab('worklog', 'Log', 'log'));
+    hdr.append(brand, tabWrap, resetBtn);
     root.appendChild(hdr);
 
     const makeChk = (label, key, title) => {
@@ -267,8 +288,8 @@
       return row;
     }
 
-    if (!hideProj2D && sidebarTab === 'proj2d') {
-      // Tab 2: 2D Calibration & Projection Mode
+    if (sidebarTab === 'proj2d') {
+      // Tab 2: 2D Calibration & Projection Mode (CVAT Online & Local)
       const calibSrc = proj && typeof proj.getCalibSource === 'function' ? proj.getCalibSource() : (calSum.loaded ? 'exact' : 'none');
 
       const modeRow = document.createElement('div');
@@ -298,12 +319,13 @@
       modeRow.append(modeLbl, modeSelect);
       root.appendChild(modeRow);
 
+      const projOptRow = document.createElement('div');
+      projOptRow.className = 'cvat3dpro-row';
       if (!host.hasSelectedOnly) {
-        const selRow = document.createElement('div');
-        selRow.className = 'cvat3dpro-row';
-        selRow.appendChild(makeChk('Selected 2D', 'projectSelectedOnly', 'Chỉ chiếu hộp 3D đang chọn lên camera 2D'));
-        root.appendChild(selRow);
+        projOptRow.appendChild(makeChk('Selected 2D', 'projectSelectedOnly', 'Chỉ chiếu hộp 3D đang chọn lên camera 2D'));
       }
+      projOptRow.appendChild(makeChk('Vòng cự ly 2D', 'showRangeRings2D', 'Chiếu các vòng mốc khoảng cách (10/20/30/50m) lên mặt đường trong ảnh camera 360°'));
+      root.appendChild(projOptRow);
 
       const focusRow = document.createElement('div');
       focusRow.className = 'cvat3dpro-row';
@@ -312,6 +334,27 @@
         makeChk('Đưa lên đầu', 'autoFocusActiveCamera', 'Tự chuyển hoặc hoán đổi khung ảnh 360° nhìn rõ cuboid nhất lên vị trí đầu tiên'),
       );
       root.appendChild(focusRow);
+
+      const zone2DRow = document.createElement('div');
+      zone2DRow.className = 'cvat3dpro-row';
+      const z2dLbl = document.createElement('label');
+      z2dLbl.className = 'cvat3dpro-chk';
+      z2dLbl.title = 'Tô màu mặt đất 3D theo góc nhìn từng camera 360° và gắn nhãn màu tương ứng lên thẻ 2D (tự bật Nền đất giả)';
+      const z2dCb = document.createElement('input');
+      z2dCb.type = 'checkbox';
+      z2dCb.dataset.role = 'ground-cam-zones-chk';
+      z2dCb.checked = Boolean(s.showGroundPlane && s.groundCameraZones !== false);
+      z2dCb.setAttribute('aria-label', 'Bật hoặc tắt vùng màu 360 độ trên mặt đất');
+      z2dCb.addEventListener('change', () => {
+        B.updateSettings(
+          z2dCb.checked ? { showGroundPlane: true, groundCameraZones: true } : { groundCameraZones: false },
+        );
+      });
+      const z2dTxt = document.createElement('span');
+      z2dTxt.textContent = 'Vùng màu 360° (Đất ↔ 2D)';
+      z2dLbl.append(z2dCb, z2dTxt);
+      zone2DRow.appendChild(z2dLbl);
+      root.appendChild(zone2DRow);
 
       const calRow = document.createElement('div');
       calRow.className = 'cvat3dpro-row';
@@ -346,6 +389,9 @@
       if (calSum.loaded || calibSrc === 'exact') {
         calibStatus.className = 'cvat3dpro-calib-pill is-exact';
         calibStatus.textContent = calSum.seqCount > 0 ? `Calib chuẩn (${calSum.seqCount} seq)` : 'Calib chuẩn';
+      } else if (calibSrc === 'host') {
+        calibStatus.className = 'cvat3dpro-calib-pill is-exact';
+        calibStatus.textContent = 'Host 2D';
       } else if (calibSrc === 'auto360' || s.auto360Fallback !== false) {
         calibStatus.className = 'cvat3dpro-calib-pill is-auto';
         calibStatus.textContent = 'Auto 360°';
@@ -364,6 +410,30 @@
       if (s.auto360Fallback !== false && !calSum.loaded && calibSrc !== 'exact') {
         const autoPanel = document.createElement('div');
         autoPanel.className = 'cvat3dpro-auto360-panel';
+
+        const rigRow = document.createElement('div');
+        rigRow.className = 'cvat3dpro-row';
+        const rigLbl = document.createElement('span');
+        rigLbl.className = 'cvat3dpro-row-label';
+        rigLbl.textContent = 'Rig:';
+        const rigSel = makeSelectEl({
+          role: 'auto360-rig-select',
+          ariaLabel: 'Bộ camera & hệ trục LiDAR Auto 360 độ',
+          title: 'Chọn hệ tọa độ LiDAR & bố trí camera (Auto tự nhận diện nuScenes / VinFast / 360°)',
+          value: s.auto360RigPreset || 'auto',
+          options: [
+            ['auto', 'Tự nhận diện (VF / nuScenes / 360°)'],
+            ['nuscenes_y', 'nuScenes 6-Cam (+Y Trước)'],
+            ['nuscenes_x', 'nuScenes 6-Cam (+X Trước)'],
+            ['vf7', 'VinFast 7-Cam (-Y Trước)'],
+            ['generic_x', '360° Chuẩn (+X Trước)'],
+            ['generic_y', '360° Chuẩn (+Y Trước)'],
+          ],
+          onChange: (rv) => {
+            B.updateSettings({ auto360RigPreset: rv });
+          },
+        });
+        rigRow.append(rigLbl, rigSel);
 
         const yawRow = document.createElement('div');
         yawRow.className = 'cvat3dpro-row';
@@ -415,6 +485,7 @@
         yawRow.append(yawLbl, presets, yawInput);
 
         autoPanel.append(
+          rigRow,
           yawRow,
           makeSliderStepperRow({
             label: 'FOV°:',
@@ -453,6 +524,7 @@
         const hasAutoAdjustments = Math.abs(Number(s.auto360YawOffsetDeg) || 0) >= 0.05
           || Math.abs((Number(s.auto360FovDeg) || 90) - 90) >= 0.05
           || Math.abs(Number(s.auto360PitchDeg) || 0) >= 0.05
+          || (s.auto360RigPreset && s.auto360RigPreset !== 'auto')
           || camOffsetCount > 0;
         if (hasAutoAdjustments) {
           const rstRow = document.createElement('div');
@@ -464,6 +536,7 @@
           rstBtn.title = 'Đưa toàn bộ góc bù Yaw, FOV, Pitch và từng camera về mặc định';
           rstBtn.addEventListener('click', () => {
             B.updateSettings({
+              auto360RigPreset: 'auto',
               auto360YawOffsetDeg: 0,
               auto360FovDeg: 90,
               auto360PitchDeg: 0,
@@ -478,8 +551,147 @@
 
       const hint = document.createElement('div');
       hint.className = 'cvat3dpro-hint-txt';
-      hint.textContent = 'Đồng bộ tức thì ngay khi vẽ hoặc kéo cuboid. Chưa có calib vẫn chiếu bằng Auto 360°; nạp calib.json hoặc chạy :5055 để khớp ống kính thật.';
+      hint.textContent = 'Hỗ trợ cả CVAT Online & Local: đồng bộ tức thì khi vẽ/kéo box, phát sáng & đưa thẻ 360° lên đầu. Tự tránh đè nếu host đã có lớp 2D sẵn; nạp calib.json hoặc chạy :5055 để khớp ống kính thật.';
       root.appendChild(hint);
+    } else if (sidebarTab === 'worklog') {
+      // Tab 3: Work Time & Action Telemetry Logger
+      const U = window.__CVAT3DPRO_LOG_UTILS__;
+      const fmtHms = U && typeof U.formatDurationHms === 'function' ? U.formatDurationHms : ((ms) => `${Math.floor((ms || 0) / 1000)}s`);
+      const fmtShort = U && typeof U.formatDurationShort === 'function' ? U.formatDurationShort : ((ms) => `${Math.floor((ms || 0) / 1000)}s`);
+      const labelsVi = (U && U.ACTION_LABELS_VI) || {};
+
+      const card = document.createElement('div');
+      card.className = 'cvat3dpro-log-card';
+
+      const topRow = document.createElement('div');
+      topRow.className = 'cvat3dpro-row';
+      const statusBadge = document.createElement('span');
+      statusBadge.className = 'cvat3dpro-log-status';
+      statusBadge.dataset.role = 'log-status';
+      const timerEl = document.createElement('span');
+      timerEl.className = 'cvat3dpro-log-timer';
+      timerEl.dataset.role = 'log-timer';
+      const pauseBtn = document.createElement('button');
+      pauseBtn.type = 'button';
+      pauseBtn.className = 'cvat3dpro-tag-btn';
+      pauseBtn.dataset.role = 'log-pause-btn';
+      pauseBtn.addEventListener('click', () => {
+        if (logger && typeof logger.togglePaused === 'function') {
+          logger.togglePaused();
+          syncWorklogPanelInPlace();
+        }
+      });
+      topRow.append(statusBadge, timerEl, pauseBtn);
+
+      const jobMeta = document.createElement('div');
+      jobMeta.className = 'cvat3dpro-log-meta';
+      jobMeta.dataset.role = 'log-job-meta';
+      card.append(topRow, jobMeta);
+      root.appendChild(card);
+
+      const kpiGrid = document.createElement('div');
+      kpiGrid.className = 'cvat3dpro-log-kpi-grid';
+      const mkKpi = (titleText, role) => {
+        const box = document.createElement('div');
+        box.className = 'cvat3dpro-log-kpi';
+        const lbl = document.createElement('span');
+        lbl.className = 'cvat3dpro-log-kpi-lbl';
+        lbl.textContent = titleText;
+        const val = document.createElement('strong');
+        val.className = 'cvat3dpro-log-kpi-val';
+        val.dataset.role = role;
+        val.textContent = '0';
+        box.append(lbl, val);
+        return box;
+      };
+      kpiGrid.append(
+        mkKpi('Thao tác', 'log-kpi-actions'),
+        mkKpi('Box (+/✎/✕)', 'log-kpi-boxes'),
+        mkKpi('Frame (s/f)', 'log-kpi-frames'),
+        mkKpi('Tốc độ', 'log-kpi-rate'),
+      );
+      root.appendChild(kpiGrid);
+
+      const cfgRow = document.createElement('div');
+      cfgRow.className = 'cvat3dpro-row';
+      const enabledLbl = document.createElement('label');
+      enabledLbl.className = 'cvat3dpro-chk';
+      enabledLbl.title = 'Tự động ghi nhận thời gian làm việc thực tế & lịch sử thao tác vào trình duyệt';
+      const enabledCb = document.createElement('input');
+      enabledCb.type = 'checkbox';
+      enabledCb.dataset.role = 'log-enabled-cb';
+      enabledCb.checked = logSnap ? logSnap.config.enabled !== false : true;
+      enabledCb.setAttribute('aria-label', 'Tự ghi log thời gian và thao tác');
+      enabledCb.addEventListener('change', () => {
+        if (logger && typeof logger.updateConfig === 'function') {
+          logger.updateConfig({ enabled: enabledCb.checked });
+        }
+      });
+      const enabledTxt = document.createElement('span');
+      enabledTxt.textContent = 'Tự ghi log';
+      enabledLbl.append(enabledCb, enabledTxt);
+
+      const idleSel = makeSelectEl({
+        role: 'log-idle-select',
+        ariaLabel: 'Ngưỡng nhàn rỗi trước khi dừng tính Active',
+        title: 'Khoảng thời gian không thao tác trước khi chuyển từ Active sang Idle',
+        value: String(logSnap ? logSnap.config.idleThresholdSec : 60),
+        options: [
+          ['30', 'Nghỉ: 30s'],
+          ['60', 'Nghỉ: 60s'],
+          ['120', 'Nghỉ: 2m'],
+          ['300', 'Nghỉ: 5m'],
+        ],
+        onChange: (val) => {
+          if (logger && typeof logger.updateConfig === 'function') {
+            logger.updateConfig({ idleThresholdSec: Number(val) || 60 });
+          }
+        },
+      });
+      idleSel.style.maxWidth = '96px';
+      cfgRow.append(enabledLbl, idleSel);
+      root.appendChild(cfgRow);
+
+      const expRow = document.createElement('div');
+      expRow.className = 'cvat3dpro-log-actions';
+      const mkExpBtn = (text, title, role, onClick) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'cvat3dpro-tag-btn';
+        b.dataset.role = role;
+        b.textContent = text;
+        b.title = title;
+        b.setAttribute('aria-label', title);
+        b.addEventListener('click', onClick);
+        return b;
+      };
+      expRow.append(
+        mkExpBtn('↓ JSON', 'Xuất toàn bộ phiên, từng frame & sự kiện dạng JSON', 'log-export-json', () => logger && logger.exportJson()),
+        mkExpBtn('↓ CSV Log', 'Xuất từng sự kiện thao tác dạng CSV (Excel/Python)', 'log-export-events', () => logger && logger.exportEventsCsv()),
+        mkExpBtn('↓ Phiên', 'Xuất tổng hợp theo phiên làm việc (CSV)', 'log-export-sessions', () => logger && logger.exportSessionsCsv()),
+        mkExpBtn('↓ Frame', 'Xuất chi tiết thời gian & thao tác theo từng frame (CSV)', 'log-export-frames', () => logger && logger.exportFramesCsv()),
+        mkExpBtn('🗑', 'Xóa toàn bộ nhật ký làm việc đã lưu', 'log-clear-btn', async () => {
+          if (!logger || typeof logger.clearAllLogs !== 'function') return;
+          if (window.confirm('Xác nhận xóa toàn bộ nhật ký thời gian & thao tác đã lưu?')) {
+            await logger.clearAllLogs();
+            syncWorklogPanelInPlace();
+          }
+        }),
+      );
+      root.appendChild(expRow);
+
+      const ovLine = document.createElement('div');
+      ovLine.className = 'cvat3dpro-log-overview';
+      ovLine.dataset.role = 'log-overview';
+      root.appendChild(ovLine);
+
+      const feedHdr = document.createElement('div');
+      feedHdr.className = 'cvat3dpro-field-label';
+      feedHdr.textContent = 'Thao tác gần đây';
+      const feedList = document.createElement('div');
+      feedList.className = 'cvat3dpro-log-feed';
+      feedList.dataset.role = 'log-recent';
+      root.append(feedHdr, feedList);
     } else {
       // Tab 1 (Default): Clean Display & Visibility Controls using compact <select> dropdowns
       const colorMode = s.pointColorMode || (s.whitePointCloud ? 'white' : 'original');
@@ -665,9 +877,48 @@
       groundPanel.dataset.role = 'ground-subpanel';
       groundPanel.style.display = s.showGroundPlane ? 'flex' : 'none';
 
+      const camZonesOn = s.groundCameraZones !== false;
+      const gridOn = s.showGroundGrid !== false;
+
+      const groundModeRow = document.createElement('div');
+      groundModeRow.className = 'cvat3dpro-row';
+      const groundModeLbl = document.createElement('span');
+      groundModeLbl.className = 'cvat3dpro-row-label';
+      groundModeLbl.textContent = 'Chế độ:';
+      const camZoneBtn = document.createElement('button');
+      camZoneBtn.type = 'button';
+      camZoneBtn.className = `cvat3dpro-grid-toggle-btn${camZonesOn ? ' active' : ''}`;
+      camZoneBtn.dataset.role = 'ground-cam-zones-toggle';
+      camZoneBtn.setAttribute('aria-pressed', String(camZonesOn));
+      camZoneBtn.setAttribute('aria-label', 'Tô màu mặt đất theo từng vùng camera 360 độ');
+      camZoneBtn.title = 'Tô màu mặt đất theo góc nhìn từng camera 360° để đối chiếu nhanh giữa 3D và ảnh 2D';
+      camZoneBtn.textContent = '🎨 Cam 360°';
+      camZoneBtn.style.marginLeft = '0';
+      camZoneBtn.addEventListener('click', () => {
+        const cur = B.getSettings().groundCameraZones !== false;
+        B.updateSettings({ groundCameraZones: !cur }, { fromSlider: true });
+      });
+
+      const gridToggleBtn = document.createElement('button');
+      gridToggleBtn.type = 'button';
+      gridToggleBtn.className = `cvat3dpro-grid-toggle-btn${gridOn ? ' active' : ''}`;
+      gridToggleBtn.dataset.role = 'ground-grid-toggle';
+      gridToggleBtn.setAttribute('aria-pressed', String(gridOn));
+      gridToggleBtn.setAttribute('aria-label', 'Bật hoặc tắt lưới ô vuông mặt đất giả');
+      gridToggleBtn.title = 'Bật / tắt lưới ô vuông trên lớp nền mặt đất giả';
+      gridToggleBtn.textContent = gridOn ? '⊞ Ô' : '☐ Ô';
+      gridToggleBtn.addEventListener('click', () => {
+        const cur = B.getSettings().showGroundGrid !== false;
+        B.updateSettings({ showGroundGrid: !cur }, { fromSlider: true });
+      });
+      groundModeRow.append(groundModeLbl, camZoneBtn, gridToggleBtn);
+      groundPanel.appendChild(groundModeRow);
+
       const activeGroundColor = M.parseHexColorRgb(s.groundPlaneColor).hex;
       const groundColorRow = document.createElement('div');
       groundColorRow.className = 'cvat3dpro-row cvat3dpro-color-row';
+      groundColorRow.dataset.role = 'ground-color-row';
+      groundColorRow.classList.toggle('cvat3dpro-row-muted', camZonesOn);
       const groundColorLbl = document.createElement('span');
       groundColorLbl.className = 'cvat3dpro-row-label';
       groundColorLbl.textContent = 'Màu:';
@@ -676,11 +927,11 @@
       groundColorInput.className = 'cvat3dpro-color-input';
       groundColorInput.dataset.role = 'ground-color-input';
       groundColorInput.setAttribute('aria-label', 'Chọn màu lớp nền mặt đất giả');
-      groundColorInput.title = 'Chọn màu tùy ý cho lớp nền mặt đất giả';
+      groundColorInput.title = 'Chọn màu đơn sắc tùy ý (tự chuyển từ Cam 360° sang đơn sắc)';
       groundColorInput.value = activeGroundColor;
       const onColorPick = () => {
         const picked = M.parseHexColorRgb(groundColorInput.value).hex;
-        B.updateSettings({ groundPlaneColor: picked }, { fromSlider: true });
+        B.updateSettings({ groundPlaneColor: picked, groundCameraZones: false }, { fromSlider: true });
       };
       groundColorInput.addEventListener('input', onColorPick);
       groundColorInput.addEventListener('change', onColorPick);
@@ -703,25 +954,12 @@
         sw.setAttribute('aria-label', `Màu nền ${name}`);
         sw.title = `Màu nền ${name} (${hex})`;
         sw.addEventListener('click', () => {
-          B.updateSettings({ groundPlaneColor: hex }, { fromSlider: true });
+          B.updateSettings({ groundPlaneColor: hex, groundCameraZones: false }, { fromSlider: true });
         });
         swatchesWrap.appendChild(sw);
       });
-      const gridOn = s.showGroundGrid !== false;
-      const gridToggleBtn = document.createElement('button');
-      gridToggleBtn.type = 'button';
-      gridToggleBtn.className = `cvat3dpro-grid-toggle-btn${gridOn ? ' active' : ''}`;
-      gridToggleBtn.dataset.role = 'ground-grid-toggle';
-      gridToggleBtn.setAttribute('aria-pressed', String(gridOn));
-      gridToggleBtn.setAttribute('aria-label', 'Bật hoặc tắt lưới ô vuông mặt đất giả');
-      gridToggleBtn.title = 'Bật / tắt lưới ô vuông trên lớp nền mặt đất giả';
-      gridToggleBtn.textContent = gridOn ? '⊞ Ô' : '☐ Ô';
-      gridToggleBtn.addEventListener('click', () => {
-        const cur = B.getSettings().showGroundGrid !== false;
-        B.updateSettings({ showGroundGrid: !cur }, { fromSlider: true });
-      });
 
-      groundColorRow.append(groundColorLbl, groundColorInput, swatchesWrap, gridToggleBtn);
+      groundColorRow.append(groundColorLbl, groundColorInput, swatchesWrap);
       groundPanel.appendChild(groundColorRow);
 
       const groundDensRow = makeSliderStepperRow({
@@ -942,6 +1180,26 @@
         keyRow.appendChild(keyLeft);
         root.appendChild(keyRow);
       }
+
+      const initQaSum = smart && typeof smart.getQAIssueSummary === 'function' ? smart.getQAIssueSummary() : null;
+      const initDismissed = Number(initQaSum && initQaSum.dismissedJobCount) || 0;
+      const restoreRow = document.createElement('div');
+      restoreRow.className = 'cvat3dpro-row';
+      restoreRow.dataset.role = 'qa-restore-row';
+      restoreRow.style.display = initDismissed > 0 ? 'flex' : 'none';
+      const restoreBtn = document.createElement('button');
+      restoreBtn.type = 'button';
+      restoreBtn.className = 'cvat3dpro-tag-btn';
+      restoreBtn.dataset.role = 'qa-restore-btn';
+      restoreBtn.textContent = `↺ Khôi phục ${initDismissed} lỗi QA đã tắt`;
+      restoreBtn.title = 'Hiện lại toàn bộ cảnh báo QA hình học đã tắt thủ công bằng Shift+I trong job này';
+      restoreBtn.addEventListener('click', () => {
+        if (smart && typeof smart.restoreDismissedQAIssues === 'function') {
+          smart.restoreDismissedQAIssues(false);
+        }
+      });
+      restoreRow.appendChild(restoreBtn);
+      root.appendChild(restoreRow);
     }
 
     if (inDarkDrawer) {
@@ -950,6 +1208,229 @@
       root.style.paddingTop = '0';
     }
     return root;
+  }
+
+  function syncWorklogPanelInPlace() {
+    const logger = window.__CVAT3DPRO_LOGGER__;
+    if (!logger || typeof logger.getLiveSnapshot !== 'function') return;
+    const snap = logger.getLiveSnapshot();
+    const U = window.__CVAT3DPRO_LOG_UTILS__;
+    const fmtHms = U && typeof U.formatDurationHms === 'function' ? U.formatDurationHms : ((ms) => `${Math.floor((ms || 0) / 1000)}s`);
+    const fmtShort = U && typeof U.formatDurationShort === 'function' ? U.formatDurationShort : ((ms) => `${Math.floor((ms || 0) / 1000)}s`);
+    const labelsVi = (U && U.ACTION_LABELS_VI) || {};
+
+    const stateLabelMap = {
+      active: '● Đang ghi',
+      idle: '◐ Nhàn rỗi',
+      away: '◌ Rời tab',
+      paused: '❚❚ Tạm dừng',
+      disabled: '○ Đã tắt',
+    };
+    const dotCls = snap.state === 'active' ? 'rec' : ((snap.state === 'idle' || snap.state === 'away') ? 'idle' : 'paused');
+    const sess = snap.currentSession;
+    const ov = snap.overview || {};
+
+    document.querySelectorAll('.cvat3dpro-panel').forEach((panel) => {
+      const tabDot = panel.querySelector('[data-role="log-tab-dot"]');
+      if (tabDot) tabDot.className = `cvat3dpro-dot ${dotCls}`;
+
+      const timerEl = panel.querySelector('[data-role="log-timer"]');
+      if (!timerEl) return;
+
+      const statusEl = panel.querySelector('[data-role="log-status"]');
+      if (statusEl) {
+        statusEl.textContent = stateLabelMap[snap.state] || '● Đang ghi';
+        statusEl.className = `cvat3dpro-log-status is-${snap.state}`;
+      }
+      timerEl.textContent = fmtHms(sess ? sess.activeMs : 0);
+
+      const pauseBtn = panel.querySelector('[data-role="log-pause-btn"]');
+      if (pauseBtn) {
+        pauseBtn.textContent = snap.manualPaused ? '▶ Tiếp' : '❚❚ Tạm dừng';
+      }
+
+      const jobMeta = panel.querySelector('[data-role="log-job-meta"]');
+      if (jobMeta) {
+        const jobTxt = sess ? `Job #${sess.jobId || 0}` : 'Chưa vào job';
+        const frameTxt = snap.currentFrame !== null && snap.currentFrame !== undefined
+          ? `F#${snap.currentFrame} (${fmtShort(snap.currentFrameStats ? snap.currentFrameStats.activeMs : 0)})`
+          : 'F#--';
+        const modeTxt = sess && sess.hostMode === 'online' ? 'Online' : 'Local';
+        jobMeta.textContent = `${jobTxt} · ${modeTxt} · ${frameTxt} · Idle ${snap.idleSecNow || 0}s`;
+      }
+
+      const kpiAct = panel.querySelector('[data-role="log-kpi-actions"]');
+      if (kpiAct) kpiAct.textContent = String(sess ? sess.totalActions : 0);
+
+      const kpiBox = panel.querySelector('[data-role="log-kpi-boxes"]');
+      if (kpiBox) {
+        kpiBox.textContent = sess
+          ? `+${sess.boxesCreated} / ✎${sess.boxesModified} / ✕${sess.boxesDeleted}`
+          : '+0 / ✎0 / ✕0';
+      }
+
+      const kpiFrames = panel.querySelector('[data-role="log-kpi-frames"]');
+      if (kpiFrames && sess) {
+        const fCnt = Math.max(sess.framesVisitedCount || 0, Object.keys(sess.perFrame || {}).length);
+        const avgS = fCnt > 0 ? ((sess.activeMs / 1000) / fCnt).toFixed(1) : '0.0';
+        kpiFrames.textContent = `${fCnt}f (${avgS}s/f)`;
+      }
+
+      const kpiRate = panel.querySelector('[data-role="log-kpi-rate"]');
+      if (kpiRate && sess) {
+        const bph = sess.activeMs > 0
+          ? (((sess.boxesCreated + sess.boxesModified) / (sess.activeMs / 3600000))).toFixed(1)
+          : '0.0';
+        kpiRate.textContent = `${bph} box/h`;
+      }
+
+      const ovLine = panel.querySelector('[data-role="log-overview"]');
+      if (ovLine) {
+        ovLine.textContent = `Tổng lưu: ${ov.totalSessions || 0} phiên · ${fmtHms(ov.totalActiveMs || 0)} · ${ov.totalActions || 0} thao tác`;
+      }
+
+      const feedList = panel.querySelector('[data-role="log-recent"]');
+      if (feedList) {
+        const recent = Array.isArray(snap.recentEvents) ? snap.recentEvents : [];
+        if (!recent.length) {
+          const emptyEl = document.createElement('div');
+          emptyEl.className = 'cvat3dpro-log-empty';
+          emptyEl.textContent = 'Chưa có thao tác nào được ghi trong phiên này.';
+          feedList.replaceChildren(emptyEl);
+        } else {
+          const rows = recent.map((ev) => {
+            const item = document.createElement('div');
+            item.className = 'cvat3dpro-log-item';
+            const tStr = String(ev.tsIso || '').slice(11, 19) || '--:--:--';
+            const nameStr = labelsVi[ev.type] || ev.type;
+            const idPart = ev.clientID !== null && ev.clientID !== undefined ? ` #${ev.clientID}` : '';
+            const fPart = ev.frame !== null && ev.frame !== undefined ? `F${ev.frame}` : '';
+            const left = document.createElement('span');
+            left.className = 'cvat3dpro-log-item-main';
+            left.textContent = `${tStr} · ${nameStr}${idPart}`;
+            const right = document.createElement('span');
+            right.className = 'cvat3dpro-log-item-sub';
+            right.textContent = fPart;
+            item.append(left, right);
+            return item;
+          });
+          feedList.replaceChildren(...rows);
+        }
+      }
+    });
+  }
+
+  function saveDockPos(pos) {
+    if (pos && Number.isFinite(Number(pos.x)) && Number.isFinite(Number(pos.y))) {
+      dockCustomPos = { x: Math.round(Number(pos.x)), y: Math.round(Number(pos.y)) };
+      try { window.localStorage.setItem(DOCK_POS_KEY, JSON.stringify(dockCustomPos)); } catch { /* ignore */ }
+    } else {
+      dockCustomPos = null;
+      try { window.localStorage.removeItem(DOCK_POS_KEY); } catch { /* ignore */ }
+    }
+  }
+
+  function clampDockPos(x, y, perspEl, dock) {
+    const pRect = perspEl && typeof perspEl.getBoundingClientRect === 'function' ? perspEl.getBoundingClientRect() : null;
+    const dRect = dock && typeof dock.getBoundingClientRect === 'function' ? dock.getBoundingClientRect() : null;
+    const pw = (pRect && pRect.width > 0) ? pRect.width : (perspEl && (perspEl.offsetWidth || perspEl.clientWidth)) || 0;
+    const ph = (pRect && pRect.height > 0) ? pRect.height : (perspEl && (perspEl.offsetHeight || perspEl.clientHeight)) || 0;
+    const dw = (dRect && dRect.width > 0) ? dRect.width : (dock && (dock.offsetWidth || dock.clientWidth)) || 0;
+    const dh = (dRect && dRect.height > 0) ? dRect.height : (dock && (dock.offsetHeight || dock.clientHeight)) || 0;
+    const margin = 8;
+    const maxX = pw > 0 ? Math.max(margin, pw - dw - margin) : Math.max(margin, x);
+    const maxY = ph > 0 ? Math.max(margin, ph - dh - margin) : Math.max(margin, y);
+    return {
+      x: Math.round(Math.max(margin, Math.min(maxX, Number(x) || 0))),
+      y: Math.round(Math.max(margin, Math.min(maxY, Number(y) || 0))),
+    };
+  }
+
+  function applyDockPosition(perspEl, dock) {
+    if (!perspEl || !dock || !dock.style) return;
+    if (dockCustomPos && Number.isFinite(dockCustomPos.x) && Number.isFinite(dockCustomPos.y)) {
+      const c = clampDockPos(dockCustomPos.x, dockCustomPos.y, perspEl, dock);
+      dockCustomPos = c;
+      dock.style.left = `${c.x}px`;
+      dock.style.top = `${c.y}px`;
+      dock.style.transform = 'none';
+      if (dock.classList && typeof dock.classList.add === 'function') dock.classList.add('is-custom-pos');
+    } else {
+      dock.style.left = '';
+      dock.style.transform = '';
+      dock.style.top = `${computeDockTopOffset(perspEl)}px`;
+      if (dock.classList && typeof dock.classList.remove === 'function') dock.classList.remove('is-custom-pos');
+    }
+  }
+
+  function bindDockDrag(dock, handleEl) {
+    if (!dock || !handleEl) return;
+    const startDrag = (ev) => {
+      if (ev && ev.button !== undefined && ev.button !== 0) return;
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      if (activeDockDragCleanup) {
+        activeDockDragCleanup();
+        activeDockDragCleanup = null;
+      }
+      const perspEl = dock.parentElement || document.querySelector('.cvat-canvas3d-perspective');
+      if (!perspEl) return;
+      const pRect = typeof perspEl.getBoundingClientRect === 'function' ? perspEl.getBoundingClientRect() : null;
+      const dRect = typeof dock.getBoundingClientRect === 'function' ? dock.getBoundingClientRect() : null;
+      const pw = (pRect && pRect.width > 0) ? pRect.width : (perspEl.offsetWidth || perspEl.clientWidth || 800);
+      const dw = (dRect && dRect.width > 0) ? dRect.width : (dock.offsetWidth || dock.clientWidth || 300);
+      const parsedLeft = parseFloat(dock.style && dock.style.left);
+      const parsedTop = parseFloat(dock.style && dock.style.top);
+      const startRelX = (dRect && pRect && dRect.width > 0 && pRect.width > 0)
+        ? (dRect.left - pRect.left)
+        : (Number.isFinite(parsedLeft) ? parsedLeft : Math.max(8, (pw - dw) * 0.5));
+      const startRelY = (dRect && pRect && dRect.height > 0 && pRect.height > 0)
+        ? (dRect.top - pRect.top)
+        : (Number.isFinite(parsedTop) ? parsedTop : computeDockTopOffset(perspEl));
+      const startClientX = Number(ev && ev.clientX) || 0;
+      const startClientY = Number(ev && ev.clientY) || 0;
+
+      if (dock.classList && typeof dock.classList.add === 'function') dock.classList.add('is-dragging');
+
+      const onMove = (moveEv) => {
+        if (moveEv && typeof moveEv.preventDefault === 'function') moveEv.preventDefault();
+        const dx = (Number(moveEv && moveEv.clientX) || 0) - startClientX;
+        const dy = (Number(moveEv && moveEv.clientY) || 0) - startClientY;
+        const clamped = clampDockPos(startRelX + dx, startRelY + dy, perspEl, dock);
+        dockCustomPos = clamped;
+        applyDockPosition(perspEl, dock);
+        syncDockToast(perspEl);
+      };
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onUp, true);
+        window.removeEventListener('pointercancel', onUp, true);
+        if (dock.classList && typeof dock.classList.remove === 'function') dock.classList.remove('is-dragging');
+        activeDockDragCleanup = null;
+      };
+      const onUp = () => {
+        cleanup();
+        saveDockPos(dockCustomPos);
+      };
+      activeDockDragCleanup = cleanup;
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', onUp, true);
+      window.addEventListener('pointercancel', onUp, true);
+    };
+
+    handleEl.addEventListener('pointerdown', startDrag);
+    handleEl.addEventListener('dblclick', (ev) => {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const perspEl = dock.parentElement || document.querySelector('.cvat-canvas3d-perspective');
+      saveDockPos(null);
+      if (perspEl) {
+        applyDockPosition(perspEl, dock);
+        syncDockToast(perspEl);
+      }
+    });
+    dock.addEventListener('pointerdown', (ev) => {
+      if (ev && ev.target === dock) startDrag(ev);
+    });
   }
 
   function buildDockDom(s) {
@@ -961,6 +1442,14 @@
     ['mousedown', 'pointerdown', 'mouseup', 'dblclick'].forEach((evt) => {
       dock.addEventListener(evt, (e) => e.stopPropagation());
     });
+
+    const dragHandle = document.createElement('span');
+    dragHandle.className = 'cvat3dpro-dock-drag-handle';
+    dragHandle.dataset.role = 'dock-drag-handle';
+    dragHandle.setAttribute('aria-label', 'Kéo để di chuyển thanh công cụ');
+    dragHandle.title = 'Kéo để di chuyển thanh công cụ · Nháy đúp để đưa về mặc định';
+    dragHandle.textContent = '⋮⋮';
+    bindDockDrag(dock, dragHandle);
 
     if (dockCollapsed) {
       dock.className = 'cvat3dpro-dock is-collapsed';
@@ -975,9 +1464,16 @@
         try { window.localStorage.setItem(DOCK_COLLAPSE_KEY, '0'); } catch { /* ignore */ }
         syncPerspectiveDock();
       });
-      dock.appendChild(expBtn);
+      const colBadge = document.createElement('span');
+      colBadge.className = 'cvat3dpro-qa-badge is-hidden';
+      colBadge.dataset.role = 'qa-badge';
+      colBadge.setAttribute('aria-hidden', 'true');
+      expBtn.appendChild(colBadge);
+      dock.append(dragHandle, expBtn);
       return dock;
     }
+
+    dock.appendChild(dragHandle);
 
     const mkBtn = (label, keyHint, title, onClick, optsOrDanger = false) => {
       const opts = typeof optsOrDanger === 'boolean' ? { danger: optsOrDanger } : (optsOrDanger || {});
@@ -1045,6 +1541,28 @@
     dock.appendChild(sep);
 
     const warnLimit = s.highlightOutOfRangeM || 50;
+    const qaBtn = mkBtn(
+      '✓ QA',
+      'I',
+      'Nhảy tới CVAT Issue / lỗi hộp (Phím I · Shift+I / Shift+Click: Đóng Issue hoặc tắt lỗi thủ công · Alt+Click: Khôi phục lỗi QA đã tắt)',
+      (e) => {
+        if (!smart) return;
+        if (e && e.altKey && typeof smart.restoreDismissedQAIssues === 'function') {
+          smart.restoreDismissedQAIssues(false);
+        } else if (e && e.shiftKey && typeof smart.resolveActiveCvatIssue === 'function') {
+          smart.resolveActiveCvatIssue();
+        } else {
+          smart.jumpNextQAIssue();
+        }
+      },
+    );
+    qaBtn.dataset.role = 'qa-btn';
+    const qaBadge = document.createElement('span');
+    qaBadge.className = 'cvat3dpro-qa-badge is-hidden';
+    qaBadge.dataset.role = 'qa-badge';
+    qaBadge.setAttribute('aria-hidden', 'true');
+    qaBtn.appendChild(qaBadge);
+
     dock.append(
       mkBtn(
         '◫ Prior',
@@ -1058,7 +1576,7 @@
         'Đồng bộ L×W×H cho toàn bộ keyframe cùng Tracking ID (Phím S · Shift+Click / Shift+S: nhập ID hoặc ID L W H)',
         (e) => smart && smart.syncTrackDimensions({ promptForId: Boolean(e.shiftKey) }),
       ),
-      mkBtn('✓ QA', 'Q', 'Nhảy tới box nghi lỗi: Trống / Bay / Chìm / Chồng / Ngoài tầm (Phím Q)', () => smart && smart.jumpNextQAIssue()),
+      qaBtn,
       mkBtn(
         `✕ >${warnLimit}m`,
         '',
@@ -1089,7 +1607,7 @@
     if (!perspEl || typeof perspEl.getBoundingClientRect !== 'function') return defaultTop;
     const perspRect = perspEl.getBoundingClientRect();
     if (!perspRect || perspRect.width <= 0 || perspRect.height <= 0) return defaultTop;
-    const scope = (typeof perspEl.closest === 'function' && perspEl.closest('.cvat-canvas3d-views'))
+    const scope = (typeof perspEl.closest === 'function' && perspEl.closest('.cvat-canvas-grid-root, .cvat-canvas3d-views'))
       || perspEl.parentElement
       || document;
     const toolbar = scope.querySelector('.cvat-grid-layout-common-setups')
@@ -1099,7 +1617,16 @@
     if (!toolbarRect || toolbarRect.height <= 0 || toolbarRect.width <= 0) return defaultTop;
     const horizOverlap = toolbarRect.right > perspRect.left && toolbarRect.left < perspRect.right;
     if (!horizOverlap) return defaultTop;
-    return Math.min(64, Math.max(defaultTop, Math.ceil(toolbarRect.bottom - perspRect.top) + 6));
+    return Math.min(72, Math.max(defaultTop, Math.ceil(toolbarRect.bottom - perspRect.top) + 10));
+  }
+
+  function updateDockPosition() {
+    const perspEl = document.querySelector('.cvat-canvas3d-perspective');
+    if (!perspEl) return;
+    const dock = perspEl.querySelector('.cvat3dpro-dock');
+    if (!dock) return;
+    applyDockPosition(perspEl, dock);
+    syncDockToast(perspEl);
   }
 
   function syncDockToast(perspEl) {
@@ -1115,16 +1642,83 @@
       toastEl.className = `cvat3dpro-dock-toast ${toast.kind}`;
       toastEl.textContent = toast.msg;
       const dock = perspEl.querySelector('.cvat3dpro-dock');
-      if (dock && dock.offsetHeight > 0) {
-        toastEl.style.top = `${(dock.offsetTop || 40) + dock.offsetHeight + 6}px`;
+      if (dock && (dock.offsetHeight > 0 || dockCustomPos)) {
+        const pRect = typeof perspEl.getBoundingClientRect === 'function' ? perspEl.getBoundingClientRect() : null;
+        const ph = (pRect && pRect.height > 0) ? pRect.height : (perspEl.offsetHeight || 0);
+        const dockTop = Number.isFinite(dock.offsetTop) && dock.offsetTop > 0
+          ? dock.offsetTop
+          : (parseFloat(dock.style && dock.style.top) || 40);
+        const dockH = dock.offsetHeight || 30;
+        if (ph > 0 && dockTop + dockH + 34 > ph && dockTop >= 36) {
+          toastEl.style.top = `${Math.max(8, dockTop - 28)}px`;
+        } else {
+          toastEl.style.top = `${dockTop + dockH + 6}px`;
+        }
+        if (dockCustomPos && pRect && pRect.width > 0 && dock.offsetWidth > 0) {
+          const cx = Math.max(80, Math.min(pRect.width - 80, dockCustomPos.x + dock.offsetWidth * 0.5));
+          toastEl.style.left = `${Math.round(cx)}px`;
+        } else {
+          toastEl.style.left = '';
+        }
       } else {
         toastEl.style.top = '';
+        toastEl.style.left = '';
       }
       if (toastClearTimer) clearTimeout(toastClearTimer);
       toastClearTimer = setTimeout(() => syncDockToast(perspEl), 4200);
     } else if (toastEl) {
       toastEl.remove();
     }
+  }
+
+  function syncDockQABadge() {
+    const smart = window.__CVAT3DPRO_SMART__;
+    const summary = smart && typeof smart.getQAIssueSummary === 'function'
+      ? smart.getQAIssueSummary()
+      : {
+          frameCount: 0,
+          frameCvatCount: 0,
+          frameGeoCount: 0,
+          jobCvatOpenCount: 0,
+          otherFrameCvatCount: 0,
+        };
+    const count = Number(summary.frameCount) || 0;
+    const jobOpen = Number(summary.jobCvatOpenCount) || 0;
+
+    document.querySelectorAll('.cvat3dpro-dock [data-role="qa-badge"]').forEach((badge) => {
+      if (count > 0) {
+        badge.textContent = count > 99 ? '99+' : String(count);
+        badge.className = 'cvat3dpro-qa-badge';
+      } else if (jobOpen > 0) {
+        badge.textContent = jobOpen > 99 ? '99+' : String(jobOpen);
+        badge.className = 'cvat3dpro-qa-badge is-other-frame';
+      } else {
+        badge.textContent = '';
+        badge.className = 'cvat3dpro-qa-badge is-hidden';
+      }
+    });
+
+    const dismissedJob = Number(summary.dismissedJobCount) || 0;
+    const tipParts = [
+      `Frame hiện tại: ${count} mục (CVAT Issue: ${summary.frameCvatCount || 0}, QA hình học: ${summary.frameGeoCount || 0})`,
+      `Tổng CVAT Issue đang mở trên job: ${jobOpen}`,
+      'Phím I: nhảy tới lỗi tiếp theo (tự chuyển frame nếu frame này sạch)',
+      'Shift+I / Shift+Click: Đóng CVAT Issue hoặc tắt lỗi QA thủ công',
+    ];
+    if (dismissedJob > 0) {
+      tipParts.push(`Đã tắt thủ công: ${dismissedJob} lỗi QA (Alt+Click để khôi phục)`);
+    }
+    const qaTip = tipParts.join(' · ');
+    document.querySelectorAll('.cvat3dpro-dock [data-role="qa-btn"]').forEach((btn) => {
+      btn.title = qaTip;
+      btn.setAttribute('aria-label', qaTip);
+    });
+    document.querySelectorAll('.cvat3dpro-panel [data-role="qa-restore-row"]').forEach((row) => {
+      row.style.display = dismissedJob > 0 ? 'flex' : 'none';
+    });
+    document.querySelectorAll('.cvat3dpro-panel [data-role="qa-restore-btn"]').forEach((btn) => {
+      btn.textContent = `↺ Khôi phục ${dismissedJob} lỗi QA đã tắt`;
+    });
   }
 
   function syncPerspectiveDock() {
@@ -1141,8 +1735,9 @@
     } else {
       perspEl.appendChild(nextDock);
     }
-    nextDock.style.top = `${computeDockTopOffset(perspEl)}px`;
+    applyDockPosition(perspEl, nextDock);
     syncDockToast(perspEl);
+    syncDockQABadge();
   }
 
   function syncSliderControlsInPlace(nextSettings) {
@@ -1191,6 +1786,20 @@
       if (groundSub) {
         groundSub.style.display = nextSettings.showGroundPlane ? 'flex' : 'none';
       }
+      const gCamZonesOn = nextSettings.groundCameraZones !== false;
+      const gCamZoneBtn = panel.querySelector('[data-role="ground-cam-zones-toggle"]');
+      if (gCamZoneBtn) {
+        gCamZoneBtn.classList.toggle('active', gCamZonesOn);
+        gCamZoneBtn.setAttribute('aria-pressed', String(gCamZonesOn));
+      }
+      const gCamZonesChk = panel.querySelector('[data-role="ground-cam-zones-chk"]');
+      if (gCamZonesChk && document.activeElement !== gCamZonesChk) {
+        gCamZonesChk.checked = Boolean(nextSettings.showGroundPlane && gCamZonesOn);
+      }
+      const gColorRow = panel.querySelector('[data-role="ground-color-row"]');
+      if (gColorRow) {
+        gColorRow.classList.toggle('cvat3dpro-row-muted', gCamZonesOn);
+      }
       const gColorHex = M.parseHexColorRgb(nextSettings.groundPlaneColor).hex;
       const gColorInput = panel.querySelector('[data-role="ground-color-input"]');
       if (gColorInput && document.activeElement !== gColorInput) {
@@ -1232,6 +1841,10 @@
         const pv = Number(btn.dataset.yawPreset);
         btn.classList.toggle('active', Number.isFinite(pv) && Math.abs(pv - yawVal) < 0.05);
       });
+      const autoRigSel = panel.querySelector('[data-role="auto360-rig-select"]');
+      if (autoRigSel && document.activeElement !== autoRigSel) {
+        autoRigSel.value = nextSettings.auto360RigPreset || 'auto';
+      }
       const autoYawVal = M.normalizeYawDeg(nextSettings.auto360YawOffsetDeg || 0);
       const autoYawInput = panel.querySelector('[data-role="auto360-yaw-input"]');
       if (autoYawInput && document.activeElement !== autoYawInput) autoYawInput.value = String(autoYawVal);
@@ -1320,6 +1933,7 @@
     } else if (drawer) {
       drawer.remove();
     }
+    syncWorklogPanelInPlace();
   }
 
   function ensureMounted() {
@@ -1331,14 +1945,19 @@
     const fabStale = sidebarVisible && Boolean(document.querySelector('.cvat3dpro-fab'));
     const dockMissing = Boolean(perspEl && (perspEl !== lastDockHost || !perspEl.querySelector('.cvat3dpro-dock')));
 
+    const slotUpdated = Boolean(appBody && (appBody !== lastMountHost || !appBody.querySelector('.cvat3dpro-sidebar-slot')));
     if (
-      (appBody && (appBody !== lastMountHost || !appBody.querySelector('.cvat3dpro-sidebar-slot'))) ||
+      slotUpdated ||
       dockMissing ||
       hostSig !== lastHostSig ||
       fabMissing ||
       fabStale
     ) {
       rerenderPanels();
+    } else {
+      updateDockPosition();
+      syncDockQABadge();
+      syncWorklogPanelInPlace();
     }
   }
 
@@ -1355,15 +1974,29 @@
     syncDockToast(document.querySelector('.cvat-canvas3d-perspective'));
   }
 
+  function onQaBadgeEvent() {
+    syncDockQABadge();
+  }
+
+  function onWorklogTickEvent() {
+    syncWorklogPanelInPlace();
+  }
+
   function startUIPanel(store) {
     activeStore = store;
     document.body.classList.add('cvat3dpro-active');
     applyCompactBodyClass();
     rerenderPanels();
+    syncWorklogPanelInPlace();
     window.addEventListener(B.SETTINGS_EVENT, onSettingsEvent);
     window.addEventListener('cvat:vf3d-proj-mode', rerenderPanels);
     window.addEventListener('cvat3dpro:storage-changed', rerenderPanels);
     window.addEventListener('cvat3dpro:toast', onToastEvent);
+    window.addEventListener('cvat3dpro:qa-badge-update', onQaBadgeEvent);
+    window.addEventListener('cvat3dpro:worklog-tick', onWorklogTickEvent);
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', updateDockPosition);
+    }
   }
 
   function stopUIPanel() {
@@ -1372,6 +2005,10 @@
     lastMountHost = null;
     lastDockHost = null;
     lastHostSig = '';
+    if (activeDockDragCleanup) {
+      activeDockDragCleanup();
+      activeDockDragCleanup = null;
+    }
     if (toastClearTimer) {
       clearTimeout(toastClearTimer);
       toastClearTimer = null;
@@ -1380,6 +2017,11 @@
     window.removeEventListener('cvat:vf3d-proj-mode', rerenderPanels);
     window.removeEventListener('cvat3dpro:storage-changed', rerenderPanels);
     window.removeEventListener('cvat3dpro:toast', onToastEvent);
+    window.removeEventListener('cvat3dpro:qa-badge-update', onQaBadgeEvent);
+    window.removeEventListener('cvat3dpro:worklog-tick', onWorklogTickEvent);
+    if (typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', updateDockPosition);
+    }
     document.body.classList.remove('cvat3dpro-active', 'cvat3dpro-compact-ui');
     document.querySelectorAll('.cvat3dpro-sidebar-slot, .cvat3dpro-fab, .cvat3dpro-drawer, .cvat3dpro-dock, .cvat3dpro-dock-toast').forEach((el) => el.remove());
   }
@@ -1390,5 +2032,7 @@
     ensureMounted,
     rerenderPanels,
     syncPerspectiveDock,
+    syncDockQABadge,
+    syncWorklogPanelInPlace,
   };
 })();

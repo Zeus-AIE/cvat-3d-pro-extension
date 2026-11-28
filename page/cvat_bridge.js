@@ -320,6 +320,9 @@
     const annotations = state.annotation.annotations;
     const canvas = state.annotation.canvas;
     const appearanceCollapsed = Boolean(state.annotation.appearanceCollapsed);
+    const user = state.auth && state.auth.user;
+    const annotator = (user && (user.username || user.email || user.firstName)) || '';
+    const isSaving = Boolean(state.annotation.job && state.annotation.job.saving);
 
     return {
       state,
@@ -331,6 +334,8 @@
       activatedStateID: annotations ? annotations.activatedStateID : null,
       canvasInstance: canvas ? canvas.instance : null,
       appearanceCollapsed,
+      annotator,
+      isSaving,
     };
   }
 
@@ -435,6 +440,7 @@
       if (pts.length < 9) continue;
       out.push({
         clientID: st.clientID ?? null,
+        serverID: st.serverID ?? null,
         label: (st.label && st.label.name) || 'Object',
         color: (st.label && st.label.color) || '#52c41a',
         points: pts,
@@ -738,6 +744,98 @@
     });
   }
 
+  function focusCuboid(store, clientID) {
+    if (!store || clientID === null || clientID === undefined) return false;
+    activateCuboid(store, clientID);
+    const rt = get3DRuntime(store);
+    if (!rt || !rt.canvasInstance) return false;
+    try {
+      if (typeof rt.canvasInstance.focus === 'function') {
+        rt.canvasInstance.focus(clientID);
+        return true;
+      }
+      const bag = findCanvas3DViewsAndObjects(rt.canvasInstance);
+      if (bag && bag.canvasViewObj && typeof bag.canvasViewObj.focusObjectByClientId === 'function') {
+        bag.canvasViewObj.focusObjectByClientId(clientID);
+        return true;
+      }
+    } catch {
+      // ignore focus error
+    }
+    return false;
+  }
+
+  function getOpenCvatIssues(store) {
+    const rt = get3DRuntime(store);
+    const review = rt && rt.state && rt.state.review;
+    if (!review) {
+      return { frameOpen: [], allOpen: [], allTotal: 0 };
+    }
+    const allList = Array.isArray(review.issues) ? review.issues : [];
+    const allOpen = allList.filter((iss) => iss && !iss.resolved);
+    const hasFrameList = Array.isArray(review.frameIssues) && review.frameIssues.length > 0;
+    const frameList = hasFrameList
+      ? review.frameIssues.filter((iss) => iss && (iss.frame === undefined || Number(iss.frame) === rt.frameNumber))
+      : allOpen.filter((iss) => Number(iss.frame) === rt.frameNumber);
+    const frameOpen = frameList.filter((iss) => iss && !iss.resolved);
+    return {
+      frameOpen,
+      allOpen,
+      allTotal: allList.length,
+    };
+  }
+
+  function changeFrame(store, targetFrame) {
+    const num = Number(targetFrame);
+    if (!Number.isInteger(num) || num < 0) return false;
+    const onChangeFrame = findPropFunctionOnPage('onChangeFrame');
+    if (typeof onChangeFrame === 'function') {
+      try {
+        onChangeFrame(num);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async function resolveCvatIssue(store, issueObj) {
+    if (!store || !issueObj) return false;
+    const rt = get3DRuntime(store);
+    const user = (rt && rt.state && rt.state.auth && rt.state.auth.user) || issueObj.owner || undefined;
+    if (typeof issueObj.resolve === 'function') {
+      try {
+        await issueObj.resolve(user);
+        store.dispatch({ type: 'RESOLVE_ISSUE_SUCCESS' });
+        return true;
+      } catch {
+        if (user !== undefined) {
+          try {
+            await issueObj.resolve();
+            store.dispatch({ type: 'RESOLVE_ISSUE_SUCCESS' });
+            return true;
+          } catch {
+            // fall through to React Fiber handler fallback
+          }
+        }
+      }
+    }
+    if (issueObj.id !== undefined && issueObj.id !== null) {
+      const fn = findPropFunctionOnPage('resolveIssue') || findPropFunctionOnPage('onResolveIssue');
+      if (typeof fn === 'function') {
+        try {
+          await fn(issueObj.id);
+          store.dispatch({ type: 'RESOLVE_ISSUE_SUCCESS' });
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    }
+    return false;
+  }
+
   async function deleteCuboidsByClientIDs(store, clientIDs) {
     if (!store || !Array.isArray(clientIDs) || !clientIDs.length) return 0;
     const rt = get3DRuntime(store);
@@ -887,6 +985,10 @@
     updateCuboidPoints,
     updateCuboidsPointsBatch,
     activateCuboid,
+    focusCuboid,
+    getOpenCvatIssues,
+    changeFrame,
+    resolveCvatIssue,
     deleteCuboidsByClientIDs,
     syncTrackDimensionsById,
   };

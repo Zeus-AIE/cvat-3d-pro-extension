@@ -10,7 +10,7 @@
   if (!B || !B.isCvatPage()) {
     return;
   }
-  const isProj2DEnabled = () => !(typeof B.isCvatOnlineHost === 'function' && B.isCvatOnlineHost());
+  const isProj2DEnabled = () => true;
 
   let extEnabled = true;
   let forceLocal = false;
@@ -28,6 +28,7 @@
     if (window.__CVAT3DPRO_NUDGE__) window.__CVAT3DPRO_NUDGE__.stopKeyboardNudge();
     if (window.__CVAT3DPRO_SMART__) window.__CVAT3DPRO_SMART__.stopSmartTools();
     if (window.__CVAT3DPRO_UI__) window.__CVAT3DPRO_UI__.stopUIPanel();
+    if (window.__CVAT3DPRO_LOGGER__) window.__CVAT3DPRO_LOGGER__.stopActivityLogger();
     if (window.__CVAT3DPRO_POINTFX__ && store) window.__CVAT3DPRO_POINTFX__.cleanupPointCloudFX(store);
     if (storeUnsub) {
       try { storeUnsub(); } catch { /* ignore */ }
@@ -41,6 +42,7 @@
     teardownAll();
     activeJobKey = jobKey;
 
+    if (window.__CVAT3DPRO_LOGGER__) window.__CVAT3DPRO_LOGGER__.startActivityLogger(store);
     if (window.__CVAT3DPRO_SMART__) window.__CVAT3DPRO_SMART__.startSmartTools(store);
     if (window.__CVAT3DPRO_UI__) window.__CVAT3DPRO_UI__.startUIPanel(store);
     if (window.__CVAT3DPRO_HUD__) window.__CVAT3DPRO_HUD__.startOverlay3DHud(store);
@@ -57,10 +59,20 @@
         teardownAll();
         return;
       }
+      if (window.__CVAT3DPRO_LOGGER__ && typeof window.__CVAT3DPRO_LOGGER__.onStoreUpdate === 'function') {
+        window.__CVAT3DPRO_LOGGER__.onStoreUpdate(store);
+      }
       if (window.__CVAT3DPRO_SMART__ && typeof window.__CVAT3DPRO_SMART__.handleStoreChangeForAutoOrient === 'function') {
         window.__CVAT3DPRO_SMART__.handleStoreChangeForAutoOrient(store);
       }
-      const sig = `${rt.job.id}|${rt.frameNumber}|${rt.activatedStateID}|${rt.states.length}`;
+      const reviewState = rt.state && rt.state.review;
+      const reviewOpenCount = Array.isArray(reviewState && reviewState.issues)
+        ? reviewState.issues.filter((i) => i && !i.resolved).length
+        : 0;
+      const reviewFrameOpenCount = Array.isArray(reviewState && reviewState.frameIssues)
+        ? reviewState.frameIssues.filter((i) => i && !i.resolved).length
+        : 0;
+      const sig = `${rt.job.id}|${rt.frameNumber}|${rt.activatedStateID}|${rt.states.length}|${reviewOpenCount}:${reviewFrameOpenCount}`;
       const p2d = isProj2DEnabled() ? window.__CVAT3DPRO_PROJ2D__ : null;
       if (p2d) {
         if (typeof p2d.syncIfDirty === 'function') p2d.syncIfDirty(store);
@@ -68,7 +80,12 @@
       }
       if (sig !== lastStateSig) {
         lastStateSig = sig;
-        if (window.__CVAT3DPRO_UI__) window.__CVAT3DPRO_UI__.ensureMounted();
+        if (window.__CVAT3DPRO_UI__) {
+          window.__CVAT3DPRO_UI__.ensureMounted();
+          if (typeof window.__CVAT3DPRO_UI__.syncDockQABadge === 'function') {
+            window.__CVAT3DPRO_UI__.syncDockQABadge();
+          }
+        }
         if (window.__CVAT3DPRO_NUDGE__) window.__CVAT3DPRO_NUDGE__.injectFrontHeaderBadge();
       }
     });

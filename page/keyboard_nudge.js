@@ -28,8 +28,16 @@
     const liveMap = getLivePointsMap(rt);
     const nextPoints = [...(liveMap.get(st.clientID) || st.points)];
     nextPoints[5] = M.flipYaw180(nextPoints[5]);
+    const logger = window.__CVAT3DPRO_LOGGER__;
+    if (logger && typeof logger.markToolTarget === 'function') logger.markToolTarget(st.clientID);
     await B.updateCuboidPoints(activeStore, st, nextPoints);
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    if (logger && typeof logger.logAction === 'function') {
+      logger.logAction('tool_flip_180', 'tool', {
+        clientID: st.clientID,
+        label: (st.label && st.label.name) || '',
+      });
+    }
     const smart = window.__CVAT3DPRO_SMART__;
     if (smart && typeof smart.notifyToast === 'function') {
       smart.notifyToast('↻ Đã lật hướng đầu cuboid 180°', 'info', 2200);
@@ -86,6 +94,10 @@
       updates.push({ stateObj: st, nextPoints: snap.points });
     }
 
+    const logger = window.__CVAT3DPRO_LOGGER__;
+    if (logger && typeof logger.markToolTarget === 'function') {
+      for (const item of updates) logger.markToolTarget(item.stateObj.clientID);
+    }
     let saved = 0;
     if (updates.length > 1 && typeof B.updateCuboidsPointsBatch === 'function') {
       saved = await B.updateCuboidsPointsBatch(activeStore, updates);
@@ -98,6 +110,15 @@
     if (window.__CVAT3DPRO_PROJ2D__) {
       if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
       else window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    }
+    if (saved > 0 && logger && typeof logger.logAction === 'function') {
+      logger.logAction('tool_snap_ground', 'tool', {
+        clientID: updates.length === 1 ? updates[0].stateObj.clientID : null,
+        label: updates.length === 1 && updates[0].stateObj.label ? updates[0].stateObj.label.name : '',
+        allOnFrame: Boolean(allOnFrame),
+        count: saved,
+        tilted: Boolean(lastSnap && lastSnap.tilted),
+      });
     }
     if (smart && typeof smart.notifyToast === 'function' && saved > 0) {
       if (updates.length === 1 && lastSnap) {
@@ -192,10 +213,14 @@
       return;
     }
 
-    if (event.code === 'KeyQ' && !event.shiftKey && smart) {
+    if (event.code === 'KeyI' && !event.altKey && smart) {
       event.preventDefault();
       event.stopPropagation();
-      smart.jumpNextQAIssue();
+      if (event.shiftKey && typeof smart.resolveActiveCvatIssue === 'function') {
+        await smart.resolveActiveCvatIssue();
+      } else if (!event.shiftKey) {
+        smart.jumpNextQAIssue();
+      }
       return;
     }
 
@@ -236,6 +261,10 @@
       const cur = B.getSettings();
       const nextOn = !cur.showGroundPlane;
       B.updateSettings({ showGroundPlane: nextOn });
+      const logger = window.__CVAT3DPRO_LOGGER__;
+      if (logger && typeof logger.logAction === 'function') {
+        logger.logAction('toggle_ground_plane', 'ui', { enabled: nextOn });
+      }
       if (smart && typeof smart.notifyToast === 'function') {
         smart.notifyToast(
           nextOn
@@ -314,8 +343,13 @@
     nextPoints[1] = (nextPoints[1] || 0) + dy;
     nextPoints[2] = (nextPoints[2] || 0) + dz;
     nextPoints[5] = (nextPoints[5] || 0) + dr;
+    const logger = window.__CVAT3DPRO_LOGGER__;
+    if (logger && typeof logger.markToolTarget === 'function') logger.markToolTarget(st.clientID, 900);
     await B.updateCuboidPoints(activeStore, st, nextPoints);
     if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    if (logger && typeof logger.logNudge === 'function') {
+      logger.logNudge(st.clientID, event.code, (st.label && st.label.name) || '');
+    }
   }
 
   function onSnapGroundEvent(ev) {

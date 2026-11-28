@@ -146,6 +146,86 @@
     ctx.restore();
   }
 
+  function drawCameraZoneLabelsOn3D(ctx, viewMat, projMat, width, height, groundZ, groundSurface, settings, isTopView = false) {
+    if (!settings || !settings.showGroundPlane || settings.groundCameraZones === false) return;
+    const projApi = window.__CVAT3DPRO_PROJ2D__;
+    const zoneData = projApi && typeof projApi.getCameraGroundZones === 'function'
+      ? projApi.getCameraGroundZones()
+      : null;
+    if (!zoneData || !Array.isArray(zoneData.sectors) || !zoneData.sectors.length) return;
+
+    const zOff = Number(settings.rangeRingGroundZOffset) || 0;
+    ctx.save();
+
+    if (isTopView && Array.isArray(zoneData.boundaryAnglesRad) && zoneData.boundaryAnglesRad.length > 0) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 1.25;
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      for (const ang of zoneData.boundaryAnglesRad) {
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const seg = M.clipSegmentNearPlane(
+          viewMat,
+          projMat,
+          width,
+          height,
+          [ca * 2.5, sa * 2.5, groundZ + zOff + 0.04],
+          [ca * 56.0, sa * 56.0, groundZ + zOff + 0.04],
+        );
+        if (seg) {
+          ctx.moveTo(seg[0], seg[1]);
+          ctx.lineTo(seg[2], seg[3]);
+        }
+      }
+      ctx.stroke();
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+    }
+
+    const probeRadii = isTopView ? [16, 10, 26, 38] : [22, 14, 34, 9];
+    ctx.font = '700 10px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    for (const s of zoneData.sectors) {
+      let sc = null;
+      for (const r of probeRadii) {
+        const wx = s.cosAz * r;
+        const wy = s.sinAz * r;
+        const wz = (groundSurface ? M.sampleGroundSurfaceZ(groundSurface, wx, wy, groundZ) : groundZ) + zOff + 0.08;
+        const p = M.projectWorldToScreen(viewMat, projMat, width, height, wx, wy, wz);
+        if (p && p[0] >= 34 && p[0] <= width - 34 && p[1] >= 22 && p[1] <= height - 22) {
+          sc = p;
+          break;
+        }
+      }
+      if (!sc) continue;
+
+      const label = s.shortLabel || s.camKey.toUpperCase();
+      const tw = typeof ctx.measureText === 'function' ? ctx.measureText(label).width : label.length * 6.5;
+      const dotSize = 7;
+      const padX = 6;
+      const bw = Math.ceil(padX * 2 + dotSize + 4 + tw);
+      const bh = 18;
+      const bx = sc[0] - bw * 0.5;
+      const by = sc[1] - bh * 0.5;
+
+      drawRoundedRect(ctx, bx, by, bw, bh, 5);
+      ctx.fillStyle = s.isActive ? 'rgba(20, 18, 6, 0.92)' : 'rgba(9, 14, 26, 0.82)';
+      ctx.fill();
+      ctx.lineWidth = s.isActive ? 1.8 : 1.25;
+      ctx.strokeStyle = s.isActive ? '#facc15' : s.color;
+      ctx.stroke();
+
+      ctx.fillStyle = s.color;
+      ctx.fillRect(bx + padX, by + (bh - dotSize) * 0.5, dotSize, dotSize);
+
+      ctx.fillStyle = s.isActive ? '#fde047' : '#f8fafc';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, bx + padX + dotSize + 4, by + bh * 0.5 + 0.5);
+    }
+
+    ctx.restore();
+  }
+
   function drawRoundedRect(ctx, x, y, width, height, radius) {
     const r = Math.min(radius, width * 0.5, height * 0.5);
     ctx.beginPath();
@@ -512,6 +592,7 @@
         if (!host.hasRangeRings) {
           drawRingsAndCrosshair(ctx, viewMat, projMat, width, height, groundZ, settings, false);
         }
+        drawCameraZoneLabelsOn3D(ctx, viewMat, projMat, width, height, groundZ, groundSurface, settings, false);
         drawCuboidShapeStyles(ctx, viewMat, projMat, width, height, cuboids, settings, qaHighlightId);
         drawSunkenCuboidsOverlay(ctx, viewMat, projMat, width, height, cuboids, groundSurface, groundZ, settings, false);
         drawCuboidBadges(ctx, viewMat, projMat, width, height, cuboids, settings, host, qaHighlightId);
@@ -519,7 +600,8 @@
       }
     }
 
-    if (views.top && views.top.camera && !host.hasRangeRings) {
+    const showTopCamZones = Boolean(settings.showGroundPlane && settings.groundCameraZones !== false);
+    if (views.top && views.top.camera && (!host.hasRangeRings || showTopCamZones)) {
       const topTarget = ensureHudCanvasForView(views.top, '.cvat-canvas3d-topview', 'cvat3dpro-hud-top');
       if (topTarget) {
         hudCanvasTop = topTarget.canvas;
@@ -533,7 +615,12 @@
           ctx.save();
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, width, height);
-          drawRingsAndCrosshair(ctx, viewMat, projMat, width, height, groundZ, settings, true);
+          if (!host.hasRangeRings) {
+            drawRingsAndCrosshair(ctx, viewMat, projMat, width, height, groundZ, settings, true);
+          }
+          if (showTopCamZones) {
+            drawCameraZoneLabelsOn3D(ctx, viewMat, projMat, width, height, groundZ, groundSurface, settings, true);
+          }
           ctx.restore();
         }
       }
