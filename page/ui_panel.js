@@ -343,11 +343,11 @@
       const z2dCb = document.createElement('input');
       z2dCb.type = 'checkbox';
       z2dCb.dataset.role = 'ground-cam-zones-chk';
-      z2dCb.checked = Boolean(s.showGroundPlane && s.groundCameraZones !== false);
+      z2dCb.checked = Boolean(s.showGroundPlane && (s.groundColorMode || (s.groundCameraZones === false ? 'solid' : 'cam360')) === 'cam360');
       z2dCb.setAttribute('aria-label', 'Bật hoặc tắt vùng màu 360 độ trên mặt đất');
       z2dCb.addEventListener('change', () => {
         B.updateSettings(
-          z2dCb.checked ? { showGroundPlane: true, groundCameraZones: true } : { groundCameraZones: false },
+          z2dCb.checked ? { showGroundPlane: true, groundColorMode: 'cam360', groundCameraZones: true } : { groundColorMode: 'solid', groundCameraZones: false },
         );
       });
       const z2dTxt = document.createElement('span');
@@ -648,9 +648,106 @@
           }
         },
       });
-      idleSel.style.maxWidth = '96px';
-      cfgRow.append(enabledLbl, idleSel);
+      idleSel.style.maxWidth = '86px';
+
+      const limitMap = { 10000: 500, 50000: 2000, 200000: 5000, 500000: 10000 };
+      const curLimit = String(logSnap ? (limitMap[logSnap.config.maxEvents] ? logSnap.config.maxEvents : 50000) : 50000);
+      const limitSel = makeSelectEl({
+        role: 'log-limit-select',
+        ariaLabel: 'Giới hạn số sự kiện lưu trữ trong trình duyệt',
+        title: 'Số lượng sự kiện tối đa lưu trong chrome.storage.local (đã bật unlimitedStorage)',
+        value: curLimit,
+        options: [
+          ['10000', 'Lưu: 10k'],
+          ['50000', 'Lưu: 50k'],
+          ['200000', 'Lưu: 200k'],
+          ['500000', 'Lưu: 500k'],
+        ],
+        onChange: (val) => {
+          const evLim = Number(val) || 50000;
+          if (logger && typeof logger.updateConfig === 'function') {
+            logger.updateConfig({ maxEvents: evLim, maxSessions: limitMap[evLim] || 2000 });
+          }
+        },
+      });
+      limitSel.style.maxWidth = '86px';
+      cfgRow.append(enabledLbl, idleSel, limitSel);
       root.appendChild(cfgRow);
+
+      const localCard = document.createElement('div');
+      localCard.className = 'cvat3dpro-log-local';
+      const localTop = document.createElement('div');
+      localTop.className = 'cvat3dpro-row';
+      const localBtns = document.createElement('div');
+      localBtns.className = 'cvat3dpro-inline';
+
+      const pickDirBtn = document.createElement('button');
+      pickDirBtn.type = 'button';
+      pickDirBtn.className = 'cvat3dpro-tag-btn';
+      pickDirBtn.dataset.role = 'log-pick-dir-btn';
+      pickDirBtn.textContent = '📁 Thư mục local';
+      pickDirBtn.title = 'Chọn 1 thư mục trên máy để tự động ghi đè cập nhật JSON & CSV mỗi 10s (không cần server)';
+      pickDirBtn.setAttribute('aria-label', 'Chọn thư mục trên máy để tự lưu log');
+      pickDirBtn.addEventListener('click', async () => {
+        if (logger && typeof logger.pickLocalLogDirectory === 'function') {
+          await logger.pickLocalLogDirectory();
+          syncWorklogPanelInPlace();
+        }
+      });
+
+      const clearDirBtn = document.createElement('button');
+      clearDirBtn.type = 'button';
+      clearDirBtn.className = 'cvat3dpro-tag-btn';
+      clearDirBtn.dataset.role = 'log-clear-dir-btn';
+      clearDirBtn.textContent = '✕';
+      clearDirBtn.title = 'Ngắt tự lưu vào thư mục local';
+      clearDirBtn.setAttribute('aria-label', 'Ngắt thư mục tự lưu log');
+      clearDirBtn.style.display = (logSnap && logSnap.localSync && logSnap.localSync.dirConnected) ? 'inline-flex' : 'none';
+      clearDirBtn.addEventListener('click', () => {
+        if (logger && typeof logger.disconnectLocalLogDirectory === 'function') {
+          logger.disconnectLocalLogDirectory();
+          syncWorklogPanelInPlace();
+        }
+      });
+
+      const syncNowBtn = document.createElement('button');
+      syncNowBtn.type = 'button';
+      syncNowBtn.className = 'cvat3dpro-tag-btn';
+      syncNowBtn.dataset.role = 'log-sync-now-btn';
+      syncNowBtn.textContent = '↻';
+      syncNowBtn.title = 'Ghi ngay xuống thư mục local / Server :5055';
+      syncNowBtn.setAttribute('aria-label', 'Đồng bộ log xuống máy ngay');
+      syncNowBtn.addEventListener('click', async () => {
+        if (logger && typeof logger.syncLocalNow === 'function') {
+          await logger.syncLocalNow();
+          syncWorklogPanelInPlace();
+        }
+      });
+      localBtns.append(pickDirBtn, clearDirBtn, syncNowBtn);
+
+      const srvLbl = document.createElement('label');
+      srvLbl.className = 'cvat3dpro-chk';
+      srvLbl.title = 'Tự đẩy log không giới hạn (append JSONL + CSV) sang calib_server.py trên máy (:5055)';
+      const srvCb = document.createElement('input');
+      srvCb.type = 'checkbox';
+      srvCb.dataset.role = 'log-server-sync-cb';
+      srvCb.checked = Boolean(logSnap && logSnap.config && logSnap.config.localServerSync);
+      srvCb.setAttribute('aria-label', 'Đồng bộ log sang server local 5055');
+      srvCb.addEventListener('change', () => {
+        if (logger && typeof logger.updateConfig === 'function') {
+          logger.updateConfig({ localServerSync: srvCb.checked });
+        }
+      });
+      const srvTxt = document.createElement('span');
+      srvTxt.textContent = 'Sync :5055';
+      srvLbl.append(srvCb, srvTxt);
+
+      localTop.append(localBtns, srvLbl);
+      const localStatus = document.createElement('div');
+      localStatus.className = 'cvat3dpro-log-local-status';
+      localStatus.dataset.role = 'log-local-status';
+      localCard.append(localTop, localStatus);
+      root.appendChild(localCard);
 
       const expRow = document.createElement('div');
       expRow.className = 'cvat3dpro-log-actions';
@@ -877,7 +974,8 @@
       groundPanel.dataset.role = 'ground-subpanel';
       groundPanel.style.display = s.showGroundPlane ? 'flex' : 'none';
 
-      const camZonesOn = s.groundCameraZones !== false;
+      const gColorMode = s.groundColorMode || (s.groundCameraZones === false ? 'solid' : 'cam360');
+      const camZonesOn = gColorMode === 'cam360';
       const gridOn = s.showGroundGrid !== false;
 
       const groundModeRow = document.createElement('div');
@@ -885,18 +983,20 @@
       const groundModeLbl = document.createElement('span');
       groundModeLbl.className = 'cvat3dpro-row-label';
       groundModeLbl.textContent = 'Chế độ:';
-      const camZoneBtn = document.createElement('button');
-      camZoneBtn.type = 'button';
-      camZoneBtn.className = `cvat3dpro-grid-toggle-btn${camZonesOn ? ' active' : ''}`;
-      camZoneBtn.dataset.role = 'ground-cam-zones-toggle';
-      camZoneBtn.setAttribute('aria-pressed', String(camZonesOn));
-      camZoneBtn.setAttribute('aria-label', 'Tô màu mặt đất theo từng vùng camera 360 độ');
-      camZoneBtn.title = 'Tô màu mặt đất theo góc nhìn từng camera 360° để đối chiếu nhanh giữa 3D và ảnh 2D';
-      camZoneBtn.textContent = '🎨 Cam 360°';
-      camZoneBtn.style.marginLeft = '0';
-      camZoneBtn.addEventListener('click', () => {
-        const cur = B.getSettings().groundCameraZones !== false;
-        B.updateSettings({ groundCameraZones: !cur }, { fromSlider: true });
+      const groundModeSel = makeSelectEl({
+        role: 'ground-mode-select',
+        ariaLabel: 'Chế độ tô màu lớp nền mặt đất giả',
+        title: 'Chọn kiểu tô màu mặt đất: Vùng màu Camera 360°, Bản đồ lồi lõm địa hình ΔZ (đã trừ độ dốc chung của mặt đường), Cự ly xa hay Màu đơn sắc',
+        value: gColorMode,
+        options: [
+          ['cam360', '🎨 Cam 360°'],
+          ['depth', '⛰ Lồi lõm (ΔZ)'],
+          ['range', '◎ Cự ly (Xa)'],
+          ['solid', '■ Đơn sắc'],
+        ],
+        onChange: (gmVal) => {
+          B.updateSettings({ groundColorMode: gmVal, groundCameraZones: gmVal === 'cam360' }, { fromSlider: true });
+        },
       });
 
       const gridToggleBtn = document.createElement('button');
@@ -911,14 +1011,33 @@
         const cur = B.getSettings().showGroundGrid !== false;
         B.updateSettings({ showGroundGrid: !cur }, { fromSlider: true });
       });
-      groundModeRow.append(groundModeLbl, camZoneBtn, gridToggleBtn);
+      groundModeRow.append(groundModeLbl, groundModeSel, gridToggleBtn);
       groundPanel.appendChild(groundModeRow);
+
+      const mkGroundLegend = (role, gradClass, leftTxt, rightTxt, visible) => {
+        const barEl = document.createElement('div');
+        barEl.className = 'cvat3dpro-height-bar';
+        barEl.dataset.role = role;
+        barEl.style.display = visible ? 'flex' : 'none';
+        const lSpan = document.createElement('span');
+        lSpan.textContent = leftTxt;
+        const gSpan = document.createElement('span');
+        gSpan.className = gradClass;
+        const rSpan = document.createElement('span');
+        rSpan.textContent = rightTxt;
+        barEl.append(lSpan, gSpan, rSpan);
+        return barEl;
+      };
+      groundPanel.append(
+        mkGroundLegend('ground-depth-legend', 'cvat3dpro-ground-depth-grad', '-0.5m', '+0.5m', gColorMode === 'depth'),
+        mkGroundLegend('ground-range-legend', 'cvat3dpro-ground-range-grad', '0m', '55m+', gColorMode === 'range'),
+      );
 
       const activeGroundColor = M.parseHexColorRgb(s.groundPlaneColor).hex;
       const groundColorRow = document.createElement('div');
       groundColorRow.className = 'cvat3dpro-row cvat3dpro-color-row';
       groundColorRow.dataset.role = 'ground-color-row';
-      groundColorRow.classList.toggle('cvat3dpro-row-muted', camZonesOn);
+      groundColorRow.classList.toggle('cvat3dpro-row-muted', gColorMode !== 'solid');
       const groundColorLbl = document.createElement('span');
       groundColorLbl.className = 'cvat3dpro-row-label';
       groundColorLbl.textContent = 'Màu:';
@@ -927,11 +1046,11 @@
       groundColorInput.className = 'cvat3dpro-color-input';
       groundColorInput.dataset.role = 'ground-color-input';
       groundColorInput.setAttribute('aria-label', 'Chọn màu lớp nền mặt đất giả');
-      groundColorInput.title = 'Chọn màu đơn sắc tùy ý (tự chuyển từ Cam 360° sang đơn sắc)';
+      groundColorInput.title = 'Chọn màu đơn sắc tùy ý (tự chuyển sang chế độ Đơn sắc)';
       groundColorInput.value = activeGroundColor;
       const onColorPick = () => {
         const picked = M.parseHexColorRgb(groundColorInput.value).hex;
-        B.updateSettings({ groundPlaneColor: picked, groundCameraZones: false }, { fromSlider: true });
+        B.updateSettings({ groundPlaneColor: picked, groundColorMode: 'solid', groundCameraZones: false }, { fromSlider: true });
       };
       groundColorInput.addEventListener('input', onColorPick);
       groundColorInput.addEventListener('change', onColorPick);
@@ -954,7 +1073,7 @@
         sw.setAttribute('aria-label', `Màu nền ${name}`);
         sw.title = `Màu nền ${name} (${hex})`;
         sw.addEventListener('click', () => {
-          B.updateSettings({ groundPlaneColor: hex, groundCameraZones: false }, { fromSlider: true });
+          B.updateSettings({ groundPlaneColor: hex, groundColorMode: 'solid', groundCameraZones: false }, { fromSlider: true });
         });
         swatchesWrap.appendChild(sw);
       });
@@ -1084,7 +1203,15 @@
         mkYawAction('↻ +90°', 'Xoay box đang chọn +90° (Shift+R · Shift+Click = cả frame)', (e) => smart && smart.rotateSelectedYawByDeg(90, Boolean(e.shiftKey))),
         mkYawAction('Áp góc', 'Xoay box đang chọn về đúng góc Hướng tạo mới đang cấu hình', () => smart && smart.applyNewBoxYawToSelected()),
       );
-      yawPanel.append(yawRow1, yawRow2);
+      const spawnOptRow = document.createElement('div');
+      spawnOptRow.className = 'cvat3dpro-checks';
+      spawnOptRow.dataset.role = 'spawn-assist-options';
+      spawnOptRow.append(
+        makeChk('Bám đất khi tạo', 'autoGroundOnSpawn', 'Khóa bóng preview sát mặt đường theo tia chuột & tự đáp đất khi click tạo cuboid mới (giữ Alt để đặt tự do trên cao)'),
+        makeChk('Cỡ chuẩn', 'autoPriorOnSpawn', 'Tự áp kích thước chuẩn L×W×H theo nhãn (Car/Truck/Pedestrian...) ngay khi tạo box mới'),
+        makeChk('Tự Fit', 'autoFitOnSpawn', 'Tự co giãn hộp sát cụm điểm LiDAR ngay khi tạo box mới (nếu có >=8 điểm)'),
+      );
+      yawPanel.append(yawRow1, yawRow2, spawnOptRow);
       root.appendChild(yawPanel);
 
       if (!host.hasRangeRings) {
@@ -1286,7 +1413,39 @@
 
       const ovLine = panel.querySelector('[data-role="log-overview"]');
       if (ovLine) {
-        ovLine.textContent = `Tổng lưu: ${ov.totalSessions || 0} phiên · ${fmtHms(ov.totalActiveMs || 0)} · ${ov.totalActions || 0} thao tác`;
+        const evMaxK = Math.round(((snap.config && snap.config.maxEvents) || 50000) / 1000);
+        ovLine.textContent = `Tổng lưu: ${ov.totalSessions || 0} phiên · ${ov.totalActions || 0}/${evMaxK}k log · ${fmtHms(ov.totalActiveMs || 0)}`;
+      }
+
+      const ls = snap.localSync || {};
+      const clearDirBtn = panel.querySelector('[data-role="log-clear-dir-btn"]');
+      if (clearDirBtn) {
+        clearDirBtn.style.display = ls.dirConnected ? 'inline-flex' : 'none';
+      }
+      const srvCb = panel.querySelector('[data-role="log-server-sync-cb"]');
+      if (srvCb && document.activeElement !== srvCb) {
+        srvCb.checked = Boolean(snap.config && snap.config.localServerSync);
+      }
+      const localStatEl = panel.querySelector('[data-role="log-local-status"]');
+      if (localStatEl) {
+        const parts = [];
+        if (ls.dirConnected) {
+          parts.push(`📁 ${ls.dirName}${ls.dirLastSavedAt ? ` (${ls.dirLastSavedAt})` : ''}`);
+        } else if (ls.dirError) {
+          parts.push(`📁 ${ls.dirError}`);
+        } else {
+          parts.push('📁 Chưa chọn thư mục');
+        }
+        if (ls.serverEnabled) {
+          if (ls.serverStatus === 'ok') {
+            parts.push(`🖥 :5055 OK${ls.serverLastSavedAt ? ` (${ls.serverLastSavedAt})` : ''}`);
+          } else if (ls.serverStatus === 'offline') {
+            parts.push('🖥 :5055 Offline');
+          } else {
+            parts.push('🖥 :5055 Chờ');
+          }
+        }
+        localStatEl.textContent = parts.join(' · ');
       }
 
       const feedList = panel.querySelector('[data-role="log-recent"]');
@@ -1786,19 +1945,23 @@
       if (groundSub) {
         groundSub.style.display = nextSettings.showGroundPlane ? 'flex' : 'none';
       }
-      const gCamZonesOn = nextSettings.groundCameraZones !== false;
-      const gCamZoneBtn = panel.querySelector('[data-role="ground-cam-zones-toggle"]');
-      if (gCamZoneBtn) {
-        gCamZoneBtn.classList.toggle('active', gCamZonesOn);
-        gCamZoneBtn.setAttribute('aria-pressed', String(gCamZonesOn));
+      const gColorMode = nextSettings.groundColorMode || (nextSettings.groundCameraZones === false ? 'solid' : 'cam360');
+      const gCamZonesOn = gColorMode === 'cam360';
+      const gModeSel = panel.querySelector('[data-role="ground-mode-select"]');
+      if (gModeSel && document.activeElement !== gModeSel) {
+        gModeSel.value = gColorMode;
       }
+      const gDepthBar = panel.querySelector('[data-role="ground-depth-legend"]');
+      if (gDepthBar) gDepthBar.style.display = gColorMode === 'depth' ? 'flex' : 'none';
+      const gRangeBar = panel.querySelector('[data-role="ground-range-legend"]');
+      if (gRangeBar) gRangeBar.style.display = gColorMode === 'range' ? 'flex' : 'none';
       const gCamZonesChk = panel.querySelector('[data-role="ground-cam-zones-chk"]');
       if (gCamZonesChk && document.activeElement !== gCamZonesChk) {
         gCamZonesChk.checked = Boolean(nextSettings.showGroundPlane && gCamZonesOn);
       }
       const gColorRow = panel.querySelector('[data-role="ground-color-row"]');
       if (gColorRow) {
-        gColorRow.classList.toggle('cvat3dpro-row-muted', gCamZonesOn);
+        gColorRow.classList.toggle('cvat3dpro-row-muted', gColorMode !== 'solid');
       }
       const gColorHex = M.parseHexColorRgb(nextSettings.groundPlaneColor).hex;
       const gColorInput = panel.querySelector('[data-role="ground-color-input"]');

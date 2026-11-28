@@ -406,12 +406,16 @@ if (uHighlightOn > 0.5) {
       uGroundB: { value: cRgb.b01 },
       uGroundGridOn: { value: initGridOn ? 1.0 : 0.0 },
       uGroundGridDensity: { value: Math.max(0.25, Math.min(4.0, Number(initGridDensity) || 2.0)) },
+      uGroundColorMode: { value: 0.0 },
+      uGroundPlaneA: { value: 0.0 },
+      uGroundPlaneB: { value: 0.0 },
+      uGroundRefZ: { value: -1.73 },
       uCamZonesOn: { value: 0.0 },
       uCamZoneCount: { value: 0.0 },
       uCamZoneGeom: { value: new Float32Array(32) },
       uCamZoneCol: { value: new Float32Array(32) },
     };
-    mat.customProgramCacheKey = () => 'cvat3dpro_ground_v7';
+    mat.customProgramCacheKey = () => 'cvat3dpro_ground_v9';
     mat.onBeforeCompile = (shader) => {
       if (!shader || !shader.uniforms) return;
       shader.uniforms.uGroundOpacity = uniforms.uGroundOpacity;
@@ -420,6 +424,10 @@ if (uHighlightOn > 0.5) {
       shader.uniforms.uGroundB = uniforms.uGroundB;
       shader.uniforms.uGroundGridOn = uniforms.uGroundGridOn;
       shader.uniforms.uGroundGridDensity = uniforms.uGroundGridDensity;
+      shader.uniforms.uGroundColorMode = uniforms.uGroundColorMode;
+      shader.uniforms.uGroundPlaneA = uniforms.uGroundPlaneA;
+      shader.uniforms.uGroundPlaneB = uniforms.uGroundPlaneB;
+      shader.uniforms.uGroundRefZ = uniforms.uGroundRefZ;
       shader.uniforms.uCamZonesOn = uniforms.uCamZonesOn;
       shader.uniforms.uCamZoneCount = uniforms.uCamZoneCount;
       shader.uniforms.uCamZoneGeom = uniforms.uCamZoneGeom;
@@ -448,6 +456,10 @@ if (uHighlightOn > 0.5) {
           'uniform float uGroundB;',
           'uniform float uGroundGridOn;',
           'uniform float uGroundGridDensity;',
+          'uniform float uGroundColorMode;',
+          'uniform float uGroundPlaneA;',
+          'uniform float uGroundPlaneB;',
+          'uniform float uGroundRefZ;',
           'uniform float uCamZonesOn;',
           'uniform float uCamZoneCount;',
           'uniform vec4 uCamZoneGeom[8];',
@@ -480,7 +492,37 @@ float edgeFade = 1.0 - smoothstep(57.0, 63.0, rDist);
 vec3 groundBaseRgb = vec3(uGroundR, uGroundG, uGroundB);
 float zoneSepLine = 0.0;
 float zoneAlphaBoost = 0.0;
-if (uCamZonesOn > 0.5 && uCamZoneCount > 0.5 && rDist > 1.25) {
+if (uGroundColorMode > 1.5 && uGroundColorMode < 2.5) {
+  float planeZ = uGroundPlaneA * vC3pGPos.x + uGroundPlaneB * vC3pGPos.y + uGroundRefZ;
+  float dz = vC3pGPos.z - planeZ;
+  float dt = clamp((dz + 0.5) / 1.0, 0.0, 1.0);
+  vec3 dC0 = vec3(0.145, 0.388, 0.922);
+  vec3 dC1 = vec3(0.024, 0.714, 0.831);
+  vec3 dC2 = vec3(0.133, 0.773, 0.369);
+  vec3 dC3 = vec3(0.980, 0.800, 0.082);
+  vec3 dC4 = vec3(0.937, 0.267, 0.267);
+  groundBaseRgb = mix(dC0, dC1, smoothstep(0.0, 0.28, dt));
+  groundBaseRgb = mix(groundBaseRgb, dC2, smoothstep(0.28, 0.50, dt));
+  groundBaseRgb = mix(groundBaseRgb, dC3, smoothstep(0.50, 0.72, dt));
+  groundBaseRgb = mix(groundBaseRgb, dC4, smoothstep(0.72, 1.0, dt));
+  float reliefMask = smoothstep(0.05, 0.14, abs(dz));
+  float cPhase = dz * 5.0;
+  float cFw = max(fwidth(cPhase), 0.004);
+  float cDist = abs(fract(cPhase - 0.5) - 0.5) / cFw;
+  float cFade = 1.0 - smoothstep(0.35, 0.90, cFw);
+  zoneSepLine = (1.0 - min(cDist, 1.0)) * cFade * reliefMask * 0.42;
+} else if (uGroundColorMode > 2.5) {
+  float rt = clamp(rDist / 55.0, 0.0, 1.0);
+  vec3 rC0 = vec3(0.937, 0.267, 0.267);
+  vec3 rC1 = vec3(0.961, 0.620, 0.043);
+  vec3 rC2 = vec3(0.133, 0.773, 0.369);
+  vec3 rC3 = vec3(0.024, 0.714, 0.831);
+  vec3 rC4 = vec3(0.231, 0.510, 0.965);
+  groundBaseRgb = mix(rC0, rC1, smoothstep(0.0, 0.25, rt));
+  groundBaseRgb = mix(groundBaseRgb, rC2, smoothstep(0.25, 0.50, rt));
+  groundBaseRgb = mix(groundBaseRgb, rC3, smoothstep(0.50, 0.75, rt));
+  groundBaseRgb = mix(groundBaseRgb, rC4, smoothstep(0.75, 1.0, rt));
+} else if (uGroundColorMode > 0.5 && uCamZonesOn > 0.5 && uCamZoneCount > 0.5 && rDist > 1.25) {
   vec2 gDir = vC3pGPos.xy / rDist;
   float bestDot = -2.0;
   float secondDot = -2.0;
@@ -553,7 +595,13 @@ diffuseColor.a = clamp(uGroundOpacity * (baseAlphaScale + zoneAlphaBoost + lFine
     const gridOn = settings.showGroundGrid !== false;
     const gridDensity = Math.max(0.25, Math.min(4.0, Number(settings.groundGridDensity) || 2.0));
     const zOffset = Number(settings.rangeRingGroundZOffset) || 0;
-    const zonesOn = settings.groundCameraZones !== false;
+    const rawModeStr = settings.groundColorMode || (settings.groundCameraZones === false ? 'solid' : 'cam360');
+    const modeStr = (rawModeStr === 'cam360' && settings.groundCameraZones === false) ? 'solid' : rawModeStr;
+    const modeCode = modeStr === 'cam360' ? 1.0 : (modeStr === 'depth' ? 2.0 : (modeStr === 'range' ? 3.0 : 0.0));
+    const planeA = (surface && Array.isArray(surface.plane) && Number.isFinite(surface.plane[0])) ? surface.plane[0] : 0;
+    const planeB = (surface && Array.isArray(surface.plane) && Number.isFinite(surface.plane[1])) ? surface.plane[1] : 0;
+    const refZ = (surface && Array.isArray(surface.plane) && Number.isFinite(surface.plane[2])) ? surface.plane[2] : -1.73;
+    const zonesOn = modeStr === 'cam360';
     const zoneData = (
       zonesOn &&
       window.__CVAT3DPRO_PROJ2D__ &&
@@ -577,6 +625,10 @@ diffuseColor.a = clamp(uGroundOpacity * (baseAlphaScale + zoneAlphaBoost + lFine
           if (uniforms.uGroundB) uniforms.uGroundB.value = gCol.b01;
           if (uniforms.uGroundGridOn) uniforms.uGroundGridOn.value = gridOn ? 1.0 : 0.0;
           if (uniforms.uGroundGridDensity) uniforms.uGroundGridDensity.value = gridDensity;
+          if (uniforms.uGroundColorMode) uniforms.uGroundColorMode.value = modeCode;
+          if (uniforms.uGroundPlaneA) uniforms.uGroundPlaneA.value = planeA;
+          if (uniforms.uGroundPlaneB) uniforms.uGroundPlaneB.value = planeB;
+          if (uniforms.uGroundRefZ) uniforms.uGroundRefZ.value = refZ;
           applyGroundCamZoneUniforms(uniforms, zoneData, zonesOn);
         } else if (existing.material.color && typeof existing.material.color.setHex === 'function') {
           existing.material.color.setHex(gCol.hexInt);
@@ -620,6 +672,12 @@ diffuseColor.a = clamp(uGroundOpacity * (baseAlphaScale + zoneAlphaBoost + lFine
       });
       try {
         const initUniforms = patchGroundMaterialOnce(gMat, targetOpacity, gCol, gridOn, gridDensity);
+        if (initUniforms) {
+          if (initUniforms.uGroundColorMode) initUniforms.uGroundColorMode.value = modeCode;
+          if (initUniforms.uGroundPlaneA) initUniforms.uGroundPlaneA.value = planeA;
+          if (initUniforms.uGroundPlaneB) initUniforms.uGroundPlaneB.value = planeB;
+          if (initUniforms.uGroundRefZ) initUniforms.uGroundRefZ.value = refZ;
+        }
         applyGroundCamZoneUniforms(initUniforms, zoneData, zonesOn);
       } catch {
         // Basic translucent vertex-colored fallback works even without custom shader

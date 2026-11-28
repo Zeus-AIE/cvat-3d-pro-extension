@@ -232,6 +232,25 @@ input[type="text"]:focus {
   gap: 6px;
 }
 
+.select-mini {
+  background: #0f172a;
+  color: #e2e8f0;
+  border: 1px solid #334155;
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-size: 10.5px;
+}
+
+.chk-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: #cbd5e1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
 .hint {
   font-size: 10.5px;
   color: #94a3b8;

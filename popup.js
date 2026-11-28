@@ -11,6 +11,8 @@ const btnSave = document.getElementById('btnSave');
 const saveMsg = document.getElementById('saveMsg');
 
 const optWorklogEnabled = document.getElementById('optWorklogEnabled');
+const selWorklogLimit = document.getElementById('selWorklogLimit');
+const optWorklogServerSync = document.getElementById('optWorklogServerSync');
 const logBadge = document.getElementById('logBadge');
 const logSummarySessions = document.getElementById('logSummarySessions');
 const logSummaryTime = document.getElementById('logSummaryTime');
@@ -31,6 +33,14 @@ function renderWorklogSummary(rawStore) {
   const ov = LOG_UTILS.computeWorklogOverview(cachedWorklogStore);
   const enabled = cachedWorklogStore.config.enabled !== false;
   if (optWorklogEnabled) optWorklogEnabled.checked = enabled;
+  if (selWorklogLimit) {
+    const validVals = ['10000', '50000', '200000', '500000'];
+    const curVal = String(cachedWorklogStore.config.maxEvents || 50000);
+    selWorklogLimit.value = validVals.includes(curVal) ? curVal : '50000';
+  }
+  if (optWorklogServerSync) {
+    optWorklogServerSync.checked = Boolean(cachedWorklogStore.config.localServerSync);
+  }
   if (logBadge) {
     logBadge.className = `badge ${enabled ? 'badge-ok' : 'badge-off'}`;
     logBadge.textContent = enabled ? 'Đang bật' : 'Đã tắt';
@@ -113,6 +123,31 @@ if (optWorklogEnabled && LOG_UTILS) {
     const data = await chrome.storage.local.get([key]);
     const clean = LOG_UTILS.sanitizeWorklogStore(data[key]);
     clean.config.enabled = optWorklogEnabled.checked;
+    await chrome.storage.local.set({ [key]: clean });
+    renderWorklogSummary(clean);
+  });
+}
+
+if (selWorklogLimit && LOG_UTILS) {
+  selWorklogLimit.addEventListener('change', async () => {
+    const key = LOG_UTILS.WORKLOG_STORAGE_KEY;
+    const data = await chrome.storage.local.get([key]);
+    const clean = LOG_UTILS.sanitizeWorklogStore(data[key]);
+    const evMax = Number(selWorklogLimit.value) || 50000;
+    const sessMap = { 10000: 500, 50000: 2000, 200000: 5000, 500000: 10000 };
+    clean.config.maxEvents = evMax;
+    clean.config.maxSessions = sessMap[evMax] || 2000;
+    await chrome.storage.local.set({ [key]: clean });
+    renderWorklogSummary(clean);
+  });
+}
+
+if (optWorklogServerSync && LOG_UTILS) {
+  optWorklogServerSync.addEventListener('change', async () => {
+    const key = LOG_UTILS.WORKLOG_STORAGE_KEY;
+    const data = await chrome.storage.local.get([key]);
+    const clean = LOG_UTILS.sanitizeWorklogStore(data[key]);
+    clean.config.localServerSync = optWorklogServerSync.checked;
     await chrome.storage.local.set({ [key]: clean });
     renderWorklogSummary(clean);
   });

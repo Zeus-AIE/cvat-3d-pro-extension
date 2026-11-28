@@ -26,6 +26,12 @@
   const knownClientIDs = new Set();
   const orientingIds = new Set();
   let inMemoryDismissedGeoMap = {};
+  let lastPerspPointer = { ndcX: 0, ndcY: 0, inside: false, tsMs: 0 };
+  let altKeyHeld = false;
+  let lastDrawActiveMs = 0;
+  let lastSpawnGroundAnchor = null;
+  let drawAssistState = null;
+  let spawnListenersBound = false;
 
   function getCurrentJobKey(rt) {
     if (!rt || !rt.job) return 'job:0';
@@ -977,6 +983,8 @@
       lastQaTargetId = null;
       lastQaIssueObj = null;
       lastQaItem = null;
+      lastSpawnGroundAnchor = null;
+      drawAssistState = null;
       trackedJobKey = jobKey;
       trackedFrameNum = rt.frameNumber;
       for (const st of rt.states || []) {
@@ -988,31 +996,101 @@
       return;
     }
 
-    const targetDeg = M.normalizeYawDeg(B.getSettings().newBoxYawDeg || 0);
+    const settings = B.getSettings();
+    const targetDeg = M.normalizeYawDeg(settings.newBoxYawDeg || 0);
+    const spawnGroundEnabled = settings.autoGroundOnSpawn !== false;
+    const spawnPriorEnabled = settings.autoPriorOnSpawn === true;
+    const spawnFitEnabled = settings.autoFitOnSpawn === true;
+    const spawnYawEnabled = Math.abs(targetDeg) >= 0.05;
+    let sceneInfo = null;
+
     for (const st of rt.states || []) {
       if (!st || st.shapeType !== 'cuboid' || st.clientID === null || st.clientID === undefined) continue;
       if (knownClientIDs.has(st.clientID)) continue;
       knownClientIDs.add(st.clientID);
 
-      if (Math.abs(targetDeg) < 0.05) continue;
+      if (!spawnGroundEnabled && !spawnPriorEnabled && !spawnFitEnabled && !spawnYawEnabled) continue;
       if (st.lock || st.pinned || st.hidden || st.outside || !st.points || st.points.length < 9) continue;
       if (orientingIds.has(st.clientID)) continue;
 
+      const now = Date.now();
+      const freshAnchor = lastSpawnGroundAnchor
+        && lastSpawnGroundAnchor.jobKey === jobKey
+        && lastSpawnGroundAnchor.frameNumber === rt.frameNumber
+        && (now - lastSpawnGroundAnchor.tsMs) <= 2000
+        ? lastSpawnGroundAnchor
+        : null;
+      const wasRecentlyDrawing = (now - lastDrawActiveMs) <= 2000;
+
+      if (!sceneInfo) {
+        const g = getPositionsAndGround(rt);
+        const surf = g.positions ? M.getCachedGroundSurface(g.positions) : null;
+        sceneInfo = { ...g, surface: surf };
+      }
+      const { positions, surface, rawGroundZ, zOffset } = sceneInfo;
       const livePts = getLivePointsForState(rt, st);
-      const res = M.computeSpawnOrientedPoints(livePts, targetDeg);
+
+      let doGround = false;
+      if (freshAnchor && freshAnchor.altBypass) {
+        doGround = false;
+      } else if (spawnGroundEnabled) {
+        const defaultTilt = Math.abs(Number(livePts[3]) || 0) < 0.02 && Math.abs(Number(livePts[4]) || 0) < 0.02;
+        const localGz = M.sampleGroundSurfaceZ(surface, livePts[0], livePts[1], rawGroundZ) + zOffset;
+        const liftAbs = Math.abs((Number(livePts[2]) - Math.abs(Number(livePts[8]) || 0) * 0.5) - localGz);
+        doGround = Boolean(
+          freshAnchor
+          || (wasRecentlyDrawing && (surface || positions))
+          || (positions && defaultTilt && liftAbs > 0.12),
+        );
+      }
+
+      const res = M.computeSpawnGroundedPoints(livePts, {
+        anchor: doGround ? freshAnchor : null,
+        positions,
+        surface,
+        rawGroundZ,
+        groundZOffset: zOffset,
+        autoGround: doGround,
+        tiltToSlope: settings.tiltBoxToGround !== false,
+        autoPrior: spawnPriorEnabled && Boolean(freshAnchor || wasRecentlyDrawing),
+        autoFit: spawnFitEnabled && Boolean(freshAnchor || wasRecentlyDrawing),
+        labelName: (st.label && st.label.name) || '',
+        newBoxYawDeg: targetDeg,
+        forceGroundSnap: doGround,
+      });
+
+      if (freshAnchor) {
+        lastSpawnGroundAnchor = null;
+      }
       if (!res.changed) continue;
 
       orientingIds.add(st.clientID);
-      logSmartAction('tool_auto_orient', {
+      logSmartAction('tool_spawn_assist', {
         clientID: st.clientID,
         label: (st.label && st.label.name) || '',
+        groundSnapped: res.groundSnapped,
+        usedAnchor: res.usedAnchor,
+        tilted: res.tilted,
+        priorApplied: res.priorApplied,
+        fitApplied: res.fitApplied,
+        oriented: res.oriented,
         targetDeg,
       }, [st.clientID]);
       Promise.resolve(B.updateCuboidPoints(store, st, res.points)).finally(() => {
         orientingIds.delete(st.clientID);
       });
-      if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
-      setToast(`⌖ Box mới #${st.clientID}: hướng ${targetDeg > 0 ? '+' : ''}${targetDeg}° theo Guideline`, 'ok', 2800);
+      if (window.__CVAT3DPRO_PROJ2D__) {
+        if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(store);
+        else window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+      }
+      const tags = [];
+      if (res.groundSnapped) tags.push(res.tilted ? 'bám đất & dốc' : 'bám đất');
+      if (res.priorApplied) tags.push('cỡ chuẩn');
+      if (res.fitApplied) tags.push(`Fit ${res.inlierCount}pts`);
+      if (res.oriented) tags.push(`hướng ${targetDeg > 0 ? '+' : ''}${targetDeg}°`);
+      if (tags.length) {
+        setToast(`⌖ Box mới #${st.clientID}: ${tags.join(' · ')}`, 'ok', 2800);
+      }
     }
   }
 
@@ -1110,6 +1188,239 @@
     return true;
   }
 
+  function updatePerspPointerFromEvent(ev) {
+    if (!ev) return;
+    altKeyHeld = Boolean(ev.altKey);
+    if (!activeStore || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return;
+    const rt = B.get3DRuntime(activeStore);
+    const bag = rt ? B.findCanvas3DViewsAndObjects(rt.canvasInstance) : null;
+    const perspEl = (bag && bag.views && bag.views.perspective && bag.views.perspective.renderer && bag.views.perspective.renderer.domElement)
+      || (typeof document !== 'undefined' ? document.querySelector('.cvat-canvas3d-perspective canvas') : null);
+    if (!perspEl || typeof perspEl.getBoundingClientRect !== 'function') {
+      lastPerspPointer.inside = false;
+      return;
+    }
+    const rect = perspEl.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      lastPerspPointer.inside = false;
+      return;
+    }
+    const inside = ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom;
+    if (!inside) {
+      lastPerspPointer.inside = false;
+      return;
+    }
+    lastPerspPointer = {
+      ndcX: ((ev.clientX - rect.left) / rect.width) * 2 - 1,
+      ndcY: -(((ev.clientY - rect.top) / rect.height) * 2 - 1),
+      inside: true,
+      tsMs: Date.now(),
+    };
+  }
+
+  function syncDrawPreviewToGround(store, pointerOverride = null) {
+    const useStore = store || activeStore;
+    const rt = useStore ? B.get3DRuntime(useStore) : null;
+    if (!rt) {
+      drawAssistState = null;
+      return null;
+    }
+    const { bag, positions, rawGroundZ, zOffset, settings } = getPositionsAndGround(rt);
+    const m = bag && bag.cube && bag.cube.perspective;
+    if (!m || !m.parent || m.visible === false || !m.position || !m.scale) {
+      drawAssistState = null;
+      return null;
+    }
+
+    lastDrawActiveMs = Date.now();
+    const useAlt = pointerOverride && typeof pointerOverride.altKey === 'boolean'
+      ? pointerOverride.altKey
+      : altKeyHeld;
+    const hasPtr = pointerOverride
+      ? (Number.isFinite(pointerOverride.ndcX) && Number.isFinite(pointerOverride.ndcY))
+      : lastPerspPointer.inside;
+    const ndcX = pointerOverride ? pointerOverride.ndcX : lastPerspPointer.ndcX;
+    const ndcY = pointerOverride ? pointerOverride.ndcY : lastPerspPointer.ndcY;
+
+    const surface = positions ? M.getCachedGroundSurface(positions) : null;
+    const l = Math.abs(m.scale.x) || 1;
+    const w = Math.abs(m.scale.y) || 1;
+    const h = Math.abs(m.scale.z) || 1;
+    const rx = (m.rotation && m.rotation.x) || 0;
+    const ry = (m.rotation && m.rotation.y) || 0;
+    const rz = (m.rotation && m.rotation.z) || 0;
+    const autoGroundOn = settings.autoGroundOnSpawn !== false;
+    const jobKey = getCurrentJobKey(rt);
+    const oldX = Number(m.position.x) || 0;
+    const oldY = Number(m.position.y) || 0;
+    const oldZ = Number(m.position.z) || 0;
+
+    let locked = false;
+    let horizonClamped = false;
+    let groundZ = M.sampleGroundSurfaceZ(surface, oldX, oldY, rawGroundZ) + zOffset;
+
+    if (autoGroundOn && !useAlt) {
+      const cam = bag.views && bag.views.perspective && bag.views.perspective.camera;
+      let rayMatched = false;
+      if (cam && hasPtr) {
+        if (typeof cam.updateMatrixWorld === 'function') cam.updateMatrixWorld();
+        const mw = cam.matrixWorld && cam.matrixWorld.elements;
+        const vm = cam.matrixWorldInverse && cam.matrixWorldInverse.elements;
+        const pm = cam.projectionMatrix && cam.projectionMatrix.elements;
+        const ray = M.computeCameraRayFromNdc(ndcX, ndcY, mw, pm, vm);
+        if (ray) {
+          const hit = M.intersectCameraRayWithGroundSurface(ray.origin, ray.dir, surface, rawGroundZ, {
+            zOffset,
+            maxRadius: 65,
+          });
+          if (hit && hit.ok) {
+            m.position.x = hit.x;
+            m.position.y = hit.y;
+            m.position.z = hit.z + h * 0.5;
+            groundZ = hit.z;
+            locked = true;
+            horizonClamped = Boolean(hit.horizonClamped);
+            rayMatched = true;
+          }
+        }
+      }
+      if (!rayMatched) {
+        m.position.z = groundZ + h * 0.5;
+        locked = true;
+      }
+
+      if (bag.cube) {
+        for (const key of ['top', 'side', 'front']) {
+          const sibling = bag.cube[key];
+          if (sibling && sibling.position) {
+            sibling.position.x = m.position.x;
+            sibling.position.y = m.position.y;
+            sibling.position.z = m.position.z;
+            if (typeof sibling.updateMatrixWorld === 'function') sibling.updateMatrixWorld(true);
+          }
+        }
+      }
+      if (typeof m.updateMatrixWorld === 'function') m.updateMatrixWorld(true);
+
+      const moved = Math.hypot(m.position.x - oldX, m.position.y - oldY, m.position.z - oldZ) > 1e-4;
+      if (moved && cam && bag.views && bag.views.perspective && bag.views.perspective.renderer
+        && typeof bag.views.perspective.renderer.render === 'function' && bag.views.perspective.scene) {
+        try {
+          bag.views.perspective.renderer.render(bag.views.perspective.scene, cam);
+        } catch {
+          // ignore render errors in partial/mock Three environments
+        }
+      }
+
+      lastSpawnGroundAnchor = {
+        x: m.position.x,
+        y: m.position.y,
+        groundZ,
+        jobKey,
+        frameNumber: rt.frameNumber,
+        tsMs: Date.now(),
+        altBypass: false,
+        horizonClamped,
+      };
+    } else if (useAlt) {
+      lastSpawnGroundAnchor = {
+        x: m.position.x,
+        y: m.position.y,
+        groundZ,
+        jobKey,
+        frameNumber: rt.frameNumber,
+        tsMs: Date.now(),
+        altBypass: true,
+        horizonClamped: false,
+      };
+    }
+
+    const previewPts = [
+      m.position.x, m.position.y, m.position.z,
+      rx, ry, rz,
+      l, w, h,
+    ];
+    const liftM = (m.position.z - h * 0.5) - groundZ;
+    let slopeDeg = 0;
+    if (surface && surface.ok && typeof M.computeGroundSlopeTiltForCuboid === 'function') {
+      const tiltInfo = M.computeGroundSlopeTiltForCuboid(m.position.x, m.position.y, rz, surface, rawGroundZ);
+      if (tiltInfo && tiltInfo.tilted) {
+        slopeDeg = Math.round(Math.hypot(tiltInfo.localRollDeg || 0, tiltInfo.localPitchDeg || 0) * 10) / 10;
+      }
+    }
+
+    drawAssistState = {
+      active: true,
+      locked,
+      altBypass: useAlt,
+      autoGroundOn,
+      points: previewPts,
+      groundZ,
+      liftM,
+      horizonClamped,
+      slopeDeg,
+    };
+
+    if (locked && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      try {
+        window.dispatchEvent(new CustomEvent('cvat:3d-live-preview', {
+          detail: { mode: 'draw', points: previewPts },
+        }));
+      } catch {
+        // ignore in mock contexts
+      }
+    }
+    return drawAssistState;
+  }
+
+  function onSpawnPointerMove(ev) {
+    updatePerspPointerFromEvent(ev);
+    if (activeStore) syncDrawPreviewToGround(activeStore);
+  }
+
+  function onSpawnPointerDown(ev) {
+    updatePerspPointerFromEvent(ev);
+    if (activeStore) syncDrawPreviewToGround(activeStore);
+  }
+
+  function onSpawnKeyDown(ev) {
+    if (ev && ev.key === 'Alt') {
+      altKeyHeld = true;
+      if (activeStore) syncDrawPreviewToGround(activeStore);
+    }
+  }
+
+  function onSpawnKeyUp(ev) {
+    if (ev && ev.key === 'Alt') {
+      altKeyHeld = false;
+      if (activeStore) syncDrawPreviewToGround(activeStore);
+    }
+  }
+
+  function onSpawnBlur() {
+    altKeyHeld = false;
+  }
+
+  function bindSpawnListeners() {
+    if (spawnListenersBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    window.addEventListener('pointermove', onSpawnPointerMove, { passive: true });
+    window.addEventListener('pointerdown', onSpawnPointerDown, { passive: true });
+    window.addEventListener('keydown', onSpawnKeyDown, { passive: true });
+    window.addEventListener('keyup', onSpawnKeyUp, { passive: true });
+    window.addEventListener('blur', onSpawnBlur);
+    spawnListenersBound = true;
+  }
+
+  function unbindSpawnListeners() {
+    if (!spawnListenersBound || typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
+    window.removeEventListener('pointermove', onSpawnPointerMove);
+    window.removeEventListener('pointerdown', onSpawnPointerDown);
+    window.removeEventListener('keydown', onSpawnKeyDown);
+    window.removeEventListener('keyup', onSpawnKeyUp);
+    window.removeEventListener('blur', onSpawnBlur);
+    spawnListenersBound = false;
+  }
+
   function startSmartTools(store) {
     activeStore = store;
     qaCursor = -1;
@@ -1118,13 +1429,19 @@
     lastQaItem = null;
     trackedJobKey = null;
     trackedFrameNum = null;
+    lastSpawnGroundAnchor = null;
+    drawAssistState = null;
+    altKeyHeld = false;
+    lastDrawActiveMs = 0;
     knownClientIDs.clear();
     orientingIds.clear();
     seedKnownCuboids(store);
+    bindSpawnListeners();
     emitQaBadgeUpdate();
   }
 
   function stopSmartTools() {
+    unbindSpawnListeners();
     activeStore = null;
     qaCursor = -1;
     lastQaTargetId = null;
@@ -1132,6 +1449,10 @@
     lastQaItem = null;
     trackedJobKey = null;
     trackedFrameNum = null;
+    lastSpawnGroundAnchor = null;
+    drawAssistState = null;
+    altKeyHeld = false;
+    lastDrawActiveMs = 0;
     knownClientIDs.clear();
     orientingIds.clear();
   }
@@ -1140,6 +1461,9 @@
     startSmartTools,
     stopSmartTools,
     handleStoreChangeForAutoOrient,
+    handleStoreChangeForNewCuboid: handleStoreChangeForAutoOrient,
+    syncDrawPreviewToGround,
+    getDrawAssistState: () => drawAssistState,
     fitSelectedBox,
     alignSelectedYaw,
     snapSelectedLCorner,

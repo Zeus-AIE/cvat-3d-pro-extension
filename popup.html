@@ -16,7 +16,7 @@
           <div class="sub">3D Point Cloud Annotation Suite</div>
         </div>
       </div>
-      <span class="ver">v2.3</span>
+      <span class="ver">v2.4</span>
     </header>
 
     <section class="card">
@@ -92,6 +92,16 @@
           <span class="track"></span>
         </span>
       </label>
+
+      <div class="meta-row">
+        <span class="hint">Giới hạn log: <select id="selWorklogLimit" class="select-mini" aria-label="Giới hạn lưu log">
+          <option value="10000">10k event / 500 phiên</option>
+          <option value="50000" selected>50k event / 2k phiên</option>
+          <option value="200000">200k event / 5k phiên</option>
+          <option value="500000">500k event / 10k phiên</option>
+        </select></span>
+        <label class="chk-mini" title="Tự đồng bộ log xuống đĩa qua calib_server.py (:5055)"><input id="optWorklogServerSync" type="checkbox" /> <span>Sync :5055</span></label>
+      </div>
 
       <div class="log-stats-grid">
         <div class="log-stat"><span>Phiên</span><b id="logSummarySessions">0</b></div>

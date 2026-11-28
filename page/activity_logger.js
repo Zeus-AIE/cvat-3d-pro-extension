@@ -9,8 +9,9 @@
   const DEFAULT_LOG_CONFIG = {
     enabled: true,
     idleThresholdSec: 60,
-    maxEvents: 5000,
-    maxSessions: 200,
+    maxEvents: 50000,
+    maxSessions: 2000,
+    localServerSync: false,
   };
 
   const ACTION_LABELS_VI = {
@@ -69,8 +70,9 @@
     return {
       enabled: typeof raw.enabled === 'boolean' ? raw.enabled : d.enabled,
       idleThresholdSec: clampInt(raw.idleThresholdSec, 15, 1800, d.idleThresholdSec),
-      maxEvents: clampInt(raw.maxEvents, 200, 20000, d.maxEvents),
-      maxSessions: clampInt(raw.maxSessions, 20, 1000, d.maxSessions),
+      maxEvents: clampInt(raw.maxEvents, 200, 500000, d.maxEvents),
+      maxSessions: clampInt(raw.maxSessions, 20, 10000, d.maxSessions),
+      localServerSync: typeof raw.localServerSync === 'boolean' ? raw.localServerSync : d.localServerSync,
     };
   }
 
@@ -590,6 +592,25 @@
   const recentToolTargets = new Map(); // clientID -> untilMs
   const recentSelections = new Map(); // clientID -> untilMs
   let pendingNudgeBurst = null; // { timer, startMs, clientID, label, steps, keys }
+
+  const SERVER_SYNC_BACKOFF_MS = 30000;
+  let localDirHandle = null;
+  let localDirName = '';
+  let localDirLastSavedAt = '';
+  let localDirLastError = '';
+  let localDirWriting = false;
+
+  let localServerUrl = String(B.CALIB_URL_DEFAULT || 'http://127.0.0.1:5055').replace(/\/+$/, '');
+  const syncedEventIds = new Set();
+  let localServerStatus = 'off'; // 'off' | 'ok' | 'offline'
+  let localServerLastSavedAt = '';
+  let localServerLastError = '';
+  let localServerBackoffUntilMs = 0;
+  let localServerWriting = false;
+
+  function formatClockHms(d = new Date()) {
+    return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
+  }
 
   function emitTickEvent() {
     try {
@@ -1124,6 +1145,130 @@
     trimStoreInPlace();
   }
 
+  async function writeTextToDirHandle(dirHandle, filename, content) {
+    const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(content);
+    await writable.close();
+  }
+
+  async function syncToLocalDirectoryNow() {
+    if (!localDirHandle || localDirWriting) return false;
+    localDirWriting = true;
+    try {
+      upsertCurrentSessionIntoStore();
+      await writeTextToDirHandle(localDirHandle, 'cvat3dpro_worklog.json', buildFullJsonExport(storeData, currentSession));
+      await writeTextToDirHandle(localDirHandle, 'cvat3dpro_sessions.csv', buildSessionsCsv(storeData, currentSession));
+      await writeTextToDirHandle(localDirHandle, 'cvat3dpro_frames.csv', buildFramesCsv(storeData, currentSession));
+      await writeTextToDirHandle(localDirHandle, 'cvat3dpro_events.csv', buildEventsCsv(storeData));
+      localDirLastSavedAt = formatClockHms();
+      localDirLastError = '';
+      emitTickEvent();
+      return true;
+    } catch (err) {
+      localDirLastError = String(err && err.message ? err.message : err || 'Lỗi ghi thư mục');
+      emitTickEvent();
+      return false;
+    } finally {
+      localDirWriting = false;
+    }
+  }
+
+  async function pickLocalLogDirectory() {
+    if (typeof window.showDirectoryPicker !== 'function') {
+      localDirLastError = 'Trình duyệt không hỗ trợ chọn thư mục trực tiếp';
+      emitTickEvent();
+      return { ok: false, error: localDirLastError };
+    }
+    try {
+      const handle = await window.showDirectoryPicker({
+        id: 'cvat3dpro-worklogs',
+        mode: 'readwrite',
+        startIn: 'documents',
+      });
+      if (!handle) return { ok: false, error: 'Đã hủy chọn' };
+      localDirHandle = handle;
+      localDirName = String(handle.name || 'local-logs');
+      localDirLastError = '';
+      const ok = await syncToLocalDirectoryNow();
+      return { ok, dirName: localDirName, error: localDirLastError || null };
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        return { ok: false, cancelled: true };
+      }
+      localDirLastError = String(err && err.message ? err.message : err || 'Không mở được thư mục');
+      emitTickEvent();
+      return { ok: false, error: localDirLastError };
+    }
+  }
+
+  function disconnectLocalLogDirectory() {
+    localDirHandle = null;
+    localDirName = '';
+    localDirLastSavedAt = '';
+    localDirLastError = '';
+    emitTickEvent();
+  }
+
+  async function syncToLocalServerNow(force = false) {
+    if (!storeData.config.localServerSync || typeof B.fetchLocalHttp !== 'function') {
+      localServerStatus = 'off';
+      return false;
+    }
+    if (localServerWriting) return false;
+    const nowMs = Date.now();
+    if (!force && nowMs < localServerBackoffUntilMs) {
+      return false;
+    }
+
+    localServerWriting = true;
+    try {
+      upsertCurrentSessionIntoStore();
+      const unsyncedEvents = force
+        ? storeData.events.filter((e) => e && e.id && !syncedEventIds.has(e.id))
+        : storeData.events.filter((e) => e && e.id && !syncedEventIds.has(e.id));
+      const payload = {
+        version: 1,
+        session: currentSession ? sanitizeSession(currentSession) : null,
+        sessions: force ? storeData.sessions : undefined,
+        events: unsyncedEvents,
+      };
+      const base = (localServerUrl || B.CALIB_URL_DEFAULT || 'http://127.0.0.1:5055').replace(/\/+$/, '');
+      const res = await B.fetchLocalHttp(`${base}/api/vf3d/worklog`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        timeoutMs: 4000,
+      });
+      if (res && res.ok) {
+        unsyncedEvents.forEach((e) => syncedEventIds.add(e.id));
+        if (syncedEventIds.size > 600000) {
+          syncedEventIds.clear();
+          storeData.events.forEach((e) => e && e.id && syncedEventIds.add(e.id));
+        }
+        localServerStatus = 'ok';
+        localServerLastSavedAt = formatClockHms();
+        localServerLastError = '';
+        localServerBackoffUntilMs = 0;
+        emitTickEvent();
+        return true;
+      }
+      localServerStatus = 'offline';
+      localServerLastError = (res && res.error) || `HTTP ${(res && res.status) || 0}`;
+      localServerBackoffUntilMs = nowMs + SERVER_SYNC_BACKOFF_MS;
+      emitTickEvent();
+      return false;
+    } catch (err) {
+      localServerStatus = 'offline';
+      localServerLastError = String(err && err.message ? err.message : err || 'Offline');
+      localServerBackoffUntilMs = nowMs + SERVER_SYNC_BACKOFF_MS;
+      emitTickEvent();
+      return false;
+    } finally {
+      localServerWriting = false;
+    }
+  }
+
   async function flushNow(syncBackupOnly = false) {
     if (!currentSession && !dirty) return false;
     upsertCurrentSessionIntoStore();
@@ -1146,6 +1291,12 @@
       if (ok) {
         dirty = false;
         safeLocalStorageRemove(WORKLOG_BACKUP_KEY);
+      }
+      if (localDirHandle) {
+        syncToLocalDirectoryNow();
+      }
+      if (storeData.config.localServerSync) {
+        syncToLocalServerNow(false);
       }
       return ok;
     } catch {
@@ -1198,6 +1349,11 @@
 
   function onStorageChanged(ev) {
     const updated = (ev && ev.detail) || {};
+    if ('cvat3dpro_calib_url' in updated) {
+      localServerUrl = String(updated.cvat3dpro_calib_url || B.CALIB_URL_DEFAULT || 'http://127.0.0.1:5055').replace(/\/+$/, '');
+      localServerBackoffUntilMs = 0;
+      emitTickEvent();
+    }
     if (WORKLOG_STORAGE_KEY in updated && updated[WORKLOG_STORAGE_KEY]) {
       const extStore = sanitizeWorklogStore(updated[WORKLOG_STORAGE_KEY]);
       storeData.config = extStore.config;
@@ -1274,7 +1430,10 @@
 
   async function hydrateFromStorage() {
     try {
-      const data = await B.storageGet([WORKLOG_STORAGE_KEY]);
+      const data = await B.storageGet([WORKLOG_STORAGE_KEY, 'cvat3dpro_calib_url']);
+      if (data && data.cvat3dpro_calib_url) {
+        localServerUrl = String(data.cvat3dpro_calib_url).replace(/\/+$/, '');
+      }
       const stored = sanitizeWorklogStore(data && data[WORKLOG_STORAGE_KEY]);
       storeData.config = stored.config;
       const mergedSessMap = new Map(stored.sessions.map((s) => [s.id, s]));
@@ -1427,6 +1586,18 @@
       idleSecNow: Math.floor(idleMsNow / 1000),
       overview,
       recentEvents,
+      localSync: {
+        dirSupported: typeof window.showDirectoryPicker === 'function',
+        dirConnected: Boolean(localDirHandle),
+        dirName: localDirName,
+        dirLastSavedAt: localDirLastSavedAt,
+        dirError: localDirLastError,
+        serverEnabled: Boolean(storeData.config.localServerSync),
+        serverUrl: localServerUrl,
+        serverStatus: storeData.config.localServerSync ? localServerStatus : 'off',
+        serverLastSavedAt: localServerLastSavedAt,
+        serverError: localServerLastError,
+      },
     };
   }
 
@@ -1449,10 +1620,24 @@
     storeData.config = sanitizeConfig({ ...storeData.config, ...(patch || {}) });
     trimStoreInPlace();
     trackerState = !storeData.config.enabled ? 'disabled' : (manualPaused ? 'paused' : (isDocHidden() ? 'away' : 'active'));
+    if (!storeData.config.localServerSync) {
+      localServerStatus = 'off';
+      localServerLastError = '';
+    } else if (patch && 'localServerSync' in patch) {
+      localServerBackoffUntilMs = 0;
+    }
     dirty = true;
     await flushNow(false);
     emitTickEvent();
     return { ...storeData.config };
+  }
+
+  async function syncLocalNow() {
+    dirty = true;
+    await flushNow(false);
+    const dirOk = localDirHandle ? await syncToLocalDirectoryNow() : false;
+    const srvOk = storeData.config.localServerSync ? await syncToLocalServerNow(true) : false;
+    return { dirOk, srvOk };
   }
 
   function exportJson() {
@@ -1493,6 +1678,7 @@
     pendingNudgeBurst = null;
     storeData.sessions = [];
     storeData.events = [];
+    syncedEventIds.clear();
     safeLocalStorageRemove(WORKLOG_BACKUP_KEY);
     resetCurrentSessionCounters();
     await B.storageSet({
@@ -1522,6 +1708,9 @@
     togglePaused,
     updateConfig,
     flushNow,
+    pickLocalLogDirectory,
+    disconnectLocalLogDirectory,
+    syncLocalNow,
     exportJson,
     exportEventsCsv,
     exportSessionsCsv,

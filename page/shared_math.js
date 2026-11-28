@@ -20,6 +20,7 @@
     groundPlaneOpacity: 0.26,
     groundPlaneColor: '#22d3ee',
     groundCameraZones: true,
+    groundColorMode: 'cam360', // 'cam360' | 'depth' | 'range' | 'solid'
     showGroundGrid: true,
     groundGridDensity: 2.0, // cells per meter (0.25..4.0; 2.0 = 0.5m fine / 2m med / 10m major)
     highlightSunkenBoxes: true,
@@ -36,6 +37,9 @@
     cuboidBrightness: 1.0,
     cuboidStyle: 'box', // 'box' | 'wire' | 'corners' | 'footprint' | 'neon'
     autoGroundOnFit: true,
+    autoGroundOnSpawn: true,
+    autoPriorOnSpawn: false,
+    autoFitOnSpawn: false,
     tiltBoxToGround: true,
     keyboardMoveRotateFront: true,
     moveStepM: 0.01,
@@ -146,6 +150,13 @@
     } else if (raw.whitePointCloud === true) {
       pointColorMode = 'white';
     }
+    const validGroundModes = ['cam360', 'depth', 'range', 'solid'];
+    let groundColorMode = d.groundColorMode;
+    if (validGroundModes.includes(raw.groundColorMode)) {
+      groundColorMode = raw.groundColorMode;
+    } else if (raw.groundCameraZones === false) {
+      groundColorMode = 'solid';
+    }
     return {
       projectSelectedOnly: typeof raw.projectSelectedOnly === 'boolean' ? raw.projectSelectedOnly : d.projectSelectedOnly,
       showDistanceToEgo: typeof raw.showDistanceToEgo === 'boolean' ? raw.showDistanceToEgo : d.showDistanceToEgo,
@@ -154,7 +165,8 @@
       showGroundPlane: typeof raw.showGroundPlane === 'boolean' ? raw.showGroundPlane : d.showGroundPlane,
       groundPlaneOpacity: Number.isFinite(groundOp) ? Math.max(0.05, Math.min(0.95, Math.round(groundOp * 100) / 100)) : d.groundPlaneOpacity,
       groundPlaneColor,
-      groundCameraZones: typeof raw.groundCameraZones === 'boolean' ? raw.groundCameraZones : d.groundCameraZones,
+      groundCameraZones: groundColorMode === 'cam360',
+      groundColorMode,
       showGroundGrid: typeof raw.showGroundGrid === 'boolean' ? raw.showGroundGrid : d.showGroundGrid,
       groundGridDensity: Number.isFinite(groundGridDens) ? Math.max(0.25, Math.min(4.0, Math.round(groundGridDens * 100) / 100)) : d.groundGridDensity,
       highlightSunkenBoxes: typeof raw.highlightSunkenBoxes === 'boolean' ? raw.highlightSunkenBoxes : d.highlightSunkenBoxes,
@@ -171,6 +183,9 @@
       cuboidBrightness: Number.isFinite(cuboidBri) ? Math.max(0.4, Math.min(2.2, Math.round(cuboidBri * 20) / 20)) : d.cuboidBrightness,
       cuboidStyle,
       autoGroundOnFit: typeof raw.autoGroundOnFit === 'boolean' ? raw.autoGroundOnFit : d.autoGroundOnFit,
+      autoGroundOnSpawn: typeof raw.autoGroundOnSpawn === 'boolean' ? raw.autoGroundOnSpawn : d.autoGroundOnSpawn,
+      autoPriorOnSpawn: typeof raw.autoPriorOnSpawn === 'boolean' ? raw.autoPriorOnSpawn : d.autoPriorOnSpawn,
+      autoFitOnSpawn: typeof raw.autoFitOnSpawn === 'boolean' ? raw.autoFitOnSpawn : d.autoFitOnSpawn,
       tiltBoxToGround: typeof raw.tiltBoxToGround === 'boolean' ? raw.tiltBoxToGround : d.tiltBoxToGround,
       keyboardMoveRotateFront: typeof raw.keyboardMoveRotateFront === 'boolean' ? raw.keyboardMoveRotateFront : d.keyboardMoveRotateFront,
       moveStepM: Number.isFinite(moveStep) && moveStep > 0 ? Math.max(0.001, Math.min(5, moveStep)) : d.moveStepM,
@@ -3275,6 +3290,53 @@
     return [last[1], last[2], last[3]];
   }
 
+  function lerpMultiStopRgb01(tNorm, stops) {
+    const t = Math.max(0, Math.min(1, Number(tNorm) || 0));
+    if (t <= stops[0][0]) return [stops[0][1], stops[0][2], stops[0][3]];
+    for (let i = 1; i < stops.length; i++) {
+      const a = stops[i - 1];
+      const b = stops[i];
+      if (t <= b[0]) {
+        const f = (t - a[0]) / Math.max(1e-6, b[0] - a[0]);
+        return [
+          a[1] + (b[1] - a[1]) * f,
+          a[2] + (b[2] - a[2]) * f,
+          a[3] + (b[3] - a[3]) * f,
+        ];
+      }
+    }
+    const last = stops[stops.length - 1];
+    return [last[1], last[2], last[3]];
+  }
+
+  const GROUND_DEPTH_STOPS = [
+    [0.00, 0.145, 0.388, 0.922], // -0.50m deep blue (#2563eb)
+    [0.28, 0.024, 0.714, 0.831], // -0.22m cyan (#06b6d4)
+    [0.50, 0.133, 0.773, 0.369], //  0.00m level emerald (#22c55e)
+    [0.72, 0.980, 0.800, 0.082], // +0.22m amber (#facc15)
+    [1.00, 0.937, 0.267, 0.267], // +0.50m high coral (#ef4444)
+  ];
+
+  const GROUND_RANGE_STOPS = [
+    [0.00, 0.937, 0.267, 0.267], // 0m coral (#ef4444)
+    [0.25, 0.961, 0.620, 0.043], // 14m amber (#f59e0b)
+    [0.50, 0.133, 0.773, 0.369], // 27.5m emerald (#22c55e)
+    [0.75, 0.024, 0.714, 0.831], // 41m cyan (#06b6d4)
+    [1.00, 0.231, 0.510, 0.965], // 55m+ blue (#3b82f6)
+  ];
+
+  /** Map detrended local terrain elevation delta (z - planeZ, in meters, +-0.5m) to RGB 0..1. */
+  function groundDepthToRgb01(dzM) {
+    const t = Number.isFinite(Number(dzM)) ? (Number(dzM) + 0.5) / 1.0 : 0.5;
+    return lerpMultiStopRgb01(t, GROUND_DEPTH_STOPS);
+  }
+
+  /** Map radial distance from ego (in meters, 0..55m) to RGB 0..1. */
+  function groundRangeToRgb01(distM) {
+    const t = Number.isFinite(Number(distM)) ? Number(distM) / 55.0 : 0.0;
+    return lerpMultiStopRgb01(t, GROUND_RANGE_STOPS);
+  }
+
   function computeHeightColors(positions, groundZ) {
     const len = positions ? positions.length : 0;
     const out = new Float32Array(len);
@@ -3961,6 +4023,272 @@
       points: next,
       targetYawDeg: normDeg,
       targetYawRad: targetRad,
+    };
+  }
+
+  function computeCameraRayFromNdc(ndcX, ndcY, matrixWorldElements, projMatrixElements, viewMatrixElements = null) {
+    if (!Number.isFinite(ndcX) || !Number.isFinite(ndcY)) return null;
+    const pm = projMatrixElements;
+    if (!pm || pm.length < 16 || Math.abs(pm[0]) <= 1e-8 || Math.abs(pm[5]) <= 1e-8) return null;
+
+    let mw = matrixWorldElements;
+    if ((!mw || mw.length < 16) && viewMatrixElements && viewMatrixElements.length >= 16) {
+      const vm = viewMatrixElements;
+      mw = [
+        vm[0], vm[4], vm[8], 0,
+        vm[1], vm[5], vm[9], 0,
+        vm[2], vm[6], vm[10], 0,
+        -(vm[0] * vm[12] + vm[1] * vm[13] + vm[2] * vm[14]),
+        -(vm[4] * vm[12] + vm[5] * vm[13] + vm[6] * vm[14]),
+        -(vm[8] * vm[12] + vm[9] * vm[13] + vm[10] * vm[14]),
+        1,
+      ];
+    }
+    if (!mw || mw.length < 16) return null;
+
+    const isOrtho = Math.abs(pm[15] - 1) < 1e-5 && Math.abs(pm[11]) < 1e-5;
+    if (isOrtho) {
+      const vx = (ndcX - (pm[12] || 0)) / pm[0];
+      const vy = (ndcY - (pm[13] || 0)) / pm[5];
+      const origin = [
+        mw[0] * vx + mw[4] * vy + mw[12],
+        mw[1] * vx + mw[5] * vy + mw[13],
+        mw[2] * vx + mw[6] * vy + mw[14],
+      ];
+      const dx = -mw[8];
+      const dy = -mw[9];
+      const dz = -mw[10];
+      const len = Math.hypot(dx, dy, dz);
+      if (len < 1e-9) return null;
+      return { origin, dir: [dx / len, dy / len, dz / len], isOrtho: true };
+    }
+
+    const origin = [mw[12], mw[13], mw[14]];
+    const vx = (ndcX + (pm[8] || 0)) / pm[0];
+    const vy = (ndcY + (pm[9] || 0)) / pm[5];
+    const vz = -1;
+    const dx = mw[0] * vx + mw[4] * vy + mw[8] * vz;
+    const dy = mw[1] * vx + mw[5] * vy + mw[9] * vz;
+    const dz = mw[2] * vx + mw[6] * vy + mw[10] * vz;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-9) return null;
+    return { origin, dir: [dx / len, dy / len, dz / len], isOrtho: false };
+  }
+
+  function intersectCameraRayWithGroundSurface(rayOrigin, rayDir, surface, fallbackGroundZ = -1.73, opts = {}) {
+    if (!rayOrigin || rayOrigin.length < 3 || !rayDir || rayDir.length < 3) return null;
+    const ox = Number(rayOrigin[0]);
+    const oy = Number(rayOrigin[1]);
+    const oz = Number(rayOrigin[2]);
+    const dx = Number(rayDir[0]);
+    const dy = Number(rayDir[1]);
+    const dz = Number(rayDir[2]);
+    if (![ox, oy, oz, dx, dy, dz].every(Number.isFinite)) return null;
+
+    const zOffset = Number(opts.zOffset) || 0;
+    const maxRadius = Number(opts.maxRadius) > 0 ? Number(opts.maxRadius) : 65;
+    const minT = Number(opts.minT) > 0 ? Number(opts.minT) : 0.25;
+    const maxT = Number(opts.maxT) > 0 ? Number(opts.maxT) : Math.max(120, maxRadius * 3);
+    const baseFbZ = Number.isFinite(Number(fallbackGroundZ)) ? Number(fallbackGroundZ) : -1.73;
+    const sampleGz = (x, y) => sampleGroundSurfaceZ(surface, x, y, baseFbZ) + zOffset;
+
+    if (dz < -1e-4) {
+      const initGz = sampleGz(ox, oy);
+      let t = (initGz - oz) / dz;
+      if (Number.isFinite(t) && t >= minT && t <= maxT) {
+        for (let iter = 0; iter < 5; iter++) {
+          const wx = ox + dx * t;
+          const wy = oy + dy * t;
+          const gz = sampleGz(wx, wy);
+          const tNext = (gz - oz) / dz;
+          if (!Number.isFinite(tNext) || tNext < minT || tNext > maxT) break;
+          const diff = tNext - t;
+          t = t + 0.85 * diff;
+          if (Math.abs(diff) < 1e-4) break;
+        }
+        const wx = ox + dx * t;
+        const wy = oy + dy * t;
+        const distEgo = Math.hypot(wx, wy);
+        if (distEgo <= maxRadius) {
+          return {
+            ok: true,
+            x: wx,
+            y: wy,
+            z: sampleGz(wx, wy),
+            t,
+            distEgo,
+            clamped: false,
+            horizonClamped: false,
+          };
+        }
+        const scale = maxRadius / distEgo;
+        const cx = wx * scale;
+        const cy = wy * scale;
+        return {
+          ok: true,
+          x: cx,
+          y: cy,
+          z: sampleGz(cx, cy),
+          t,
+          distEgo: maxRadius,
+          clamped: true,
+          horizonClamped: false,
+        };
+      }
+    }
+
+    const hLen = Math.hypot(dx, dy);
+    const hx = hLen > 1e-5 ? dx / hLen : 1;
+    const hy = hLen > 1e-5 ? dy / hLen : 0;
+    let wx = ox + hx * maxRadius;
+    let wy = oy + hy * maxRadius;
+    const dist = Math.hypot(wx, wy);
+    if (dist > maxRadius && dist > 1e-6) {
+      const scale = maxRadius / dist;
+      wx *= scale;
+      wy *= scale;
+    }
+    return {
+      ok: true,
+      x: wx,
+      y: wy,
+      z: sampleGz(wx, wy),
+      t: null,
+      distEgo: Math.hypot(wx, wy),
+      clamped: true,
+      horizonClamped: true,
+    };
+  }
+
+  function computeSpawnGroundedPoints(cuboidPoints, opts = {}) {
+    if (!cuboidPoints || cuboidPoints.length < 9) {
+      return {
+        changed: false,
+        points: cuboidPoints ? [...cuboidPoints] : [],
+        groundSnapped: false,
+        usedAnchor: false,
+        tilted: false,
+        priorApplied: false,
+        fitApplied: false,
+        oriented: false,
+        inlierCount: 0,
+        groundZ: Number.isFinite(Number(opts.rawGroundZ)) ? Number(opts.rawGroundZ) : -1.73,
+        liftBeforeM: 0,
+      };
+    }
+
+    const next = [...cuboidPoints];
+    const positions = opts.positions || null;
+    const surf = opts.surface || (positions ? getCachedGroundSurface(positions) : null);
+    const rawGroundZ = Number.isFinite(Number(opts.rawGroundZ)) ? Number(opts.rawGroundZ) : -1.73;
+    const zOff = Number(opts.groundZOffset) || 0;
+    const autoGround = opts.autoGround !== false;
+    const tiltToSlope = opts.tiltToSlope !== false;
+    const anchor = opts.anchor || null;
+    const altBypass = Boolean(anchor && anchor.altBypass);
+
+    const refGz = anchor && Number.isFinite(anchor.groundZ)
+      ? anchor.groundZ
+      : (sampleGroundSurfaceZ(surf, next[0], next[1], rawGroundZ) + zOff);
+    const liftBeforeM = (Number(next[2]) - Math.abs(Number(next[8]) || 0) * 0.5) - refGz;
+
+    let oriented = false;
+    const orientRes = computeSpawnOrientedPoints(next, opts.newBoxYawDeg || 0);
+    if (orientRes.changed) {
+      next[5] = orientRes.points[5];
+      oriented = true;
+    }
+
+    let priorApplied = false;
+    if (opts.autoPrior === true && opts.labelName) {
+      const priorRes = computePriorSizedBox(next, opts.labelName);
+      if (priorRes && priorRes.changed && priorRes.points) {
+        next[6] = priorRes.points[6];
+        next[7] = priorRes.points[7];
+        next[8] = priorRes.points[8];
+        priorApplied = true;
+      }
+    }
+
+    let groundSnapped = false;
+    let usedAnchor = false;
+    let tilted = false;
+    let groundZ = refGz;
+
+    if (autoGround && !altBypass) {
+      if (anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y)) {
+        next[0] = anchor.x;
+        next[1] = anchor.y;
+        usedAnchor = true;
+        const anchorGz = Number.isFinite(anchor.groundZ)
+          ? anchor.groundZ
+          : (sampleGroundSurfaceZ(surf, anchor.x, anchor.y, rawGroundZ) + zOff);
+        next[2] = anchorGz + Math.abs(Number(next[8]) || 0) * 0.5;
+        groundZ = anchorGz;
+        if (surf && surf.ok) {
+          const snap = computeGroundSnappedPointsOnSurface(next, surf, rawGroundZ, zOff, {
+            avoidSink: true,
+            tiltToSlope,
+          });
+          for (let i = 0; i < 9; i++) next[i] = snap.points[i];
+          groundZ = snap.groundZ;
+          tilted = Boolean(snap.tilted);
+        }
+        groundSnapped = true;
+      } else if ((surf && surf.ok) || opts.forceGroundSnap) {
+        const snap = computeGroundSnappedPointsOnSurface(next, surf, rawGroundZ, zOff, {
+          avoidSink: true,
+          tiltToSlope,
+        });
+        if (Math.abs(snap.points[2] - next[2]) > 0.015 || snap.tilted) {
+          for (let i = 0; i < 9; i++) next[i] = snap.points[i];
+          groundZ = snap.groundZ;
+          tilted = Boolean(snap.tilted);
+          groundSnapped = true;
+        }
+      }
+    }
+
+    let fitApplied = false;
+    let inlierCount = 0;
+    if (opts.autoFit === true && positions && positions.length >= 24) {
+      const fitRes = computeTightFitBox(positions, next, {
+        labelName: opts.labelName || '',
+        fallbackGroundZ: rawGroundZ,
+        groundZOffset: zOff,
+        autoGround: autoGround && !altBypass,
+        tiltToSlope,
+      });
+      if (fitRes && fitRes.ok && fitRes.inlierCount >= 8 && fitRes.points) {
+        for (let i = 0; i < 9; i++) next[i] = fitRes.points[i];
+        fitApplied = true;
+        inlierCount = fitRes.inlierCount;
+        if (Number.isFinite(fitRes.groundZ)) groundZ = fitRes.groundZ;
+        if (fitRes.tilted) tilted = true;
+        if (autoGround && !altBypass) groundSnapped = true;
+      }
+    }
+
+    let changed = false;
+    for (let i = 0; i < 9; i++) {
+      if (Math.abs((Number(next[i]) || 0) - (Number(cuboidPoints[i]) || 0)) > 1e-4) {
+        changed = true;
+        break;
+      }
+    }
+
+    return {
+      changed,
+      points: next,
+      groundSnapped,
+      usedAnchor,
+      tilted,
+      priorApplied,
+      fitApplied,
+      oriented,
+      inlierCount,
+      groundZ,
+      liftBeforeM,
     };
   }
 
@@ -5169,7 +5497,12 @@
     normalizeYawDeg,
     rotateCuboidYawByDeg,
     computeSpawnOrientedPoints,
+    computeCameraRayFromNdc,
+    intersectCameraRayWithGroundSurface,
+    computeSpawnGroundedPoints,
     heightToRgb01,
+    groundDepthToRgb01,
+    groundRangeToRgb01,
     computeHeightColors,
     estimateLocalGroundZForCuboid,
     computeGroundSnappedPoints,

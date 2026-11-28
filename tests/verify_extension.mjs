@@ -5416,7 +5416,7 @@ runTest('camera_360_ground_zones_color_mapping_shader_hud_and_card_badges', () =
   // 5. UI panel & CSS wiring checks
   const panelUiSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
   const cssUiSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
-  assert.ok(panelUiSrc.includes('ground-cam-zones-toggle') && panelUiSrc.includes('ground-cam-zones-chk') && panelUiSrc.includes('groundCameraZones'));
+  assert.ok(panelUiSrc.includes('ground-mode-select') && panelUiSrc.includes('ground-cam-zones-chk') && panelUiSrc.includes('groundCameraZones'));
   assert.ok(cssUiSrc.includes('.cvat3dpro-cam-zone-tagged') && cssUiSrc.includes('.cvat3dpro-cam-zone-pill'));
 });
 
@@ -5783,6 +5783,519 @@ runTest('draggable_perspective_action_dock_with_persistence_and_reset', () => {
 
   const cssUi = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
   assert.ok(cssUi.includes('.cvat3dpro-dock-drag-handle') && cssUi.includes('.cvat3dpro-dock.is-dragging'));
+});
+
+runTest('worklog_unlimited_storage_local_folder_and_server_sync', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
+  assert.ok(Array.isArray(manifest.permissions) && manifest.permissions.includes('unlimitedStorage'), 'manifest must include unlimitedStorage');
+
+  const writtenFiles = {};
+  const mockDirHandle = {
+    name: 'cvat-logs-disk',
+    async getFileHandle(name) {
+      return {
+        async createWritable() {
+          let buf = '';
+          return {
+            async write(chunk) { buf += String(chunk); },
+            async close() { writtenFiles[name] = buf; },
+          };
+        },
+      };
+    },
+  };
+
+  const postCalls = [];
+  const memStorage = {};
+  const memLS = {};
+  const sb = {
+    window: null,
+    Date,
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    showDirectoryPicker: async () => mockDirHandle,
+    localStorage: {
+      getItem: (k) => (k in memLS ? memLS[k] : null),
+      setItem: (k, v) => { memLS[k] = String(v); },
+      removeItem: (k) => { delete memLS[k]; },
+    },
+    document: {
+      hidden: false,
+      visibilityState: 'visible',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      isCvatOnlineHost: () => true,
+      storageGet: async (keys) => {
+        const out = {};
+        (keys || []).forEach((k) => { if (k in memStorage) out[k] = memStorage[k]; });
+        return out;
+      },
+      storageSet: async (obj) => { Object.assign(memStorage, obj); return true; },
+      fetchLocalHttp: async (url, opts) => {
+        postCalls.push({ url, opts });
+        return { ok: true, status: 200, data: { ok: true, events_added: (opts.body && opts.body.events ? opts.body.events.length : 0) } };
+      },
+      get3DRuntime: () => ({
+        job: { id: 88, taskId: 12 },
+        frameNumber: 3,
+        frameFilename: 'frame_003.pcd',
+        canvasInstance: {},
+        cuboids: [],
+        activatedStateID: null,
+        user: { username: 'hoa' },
+      }),
+      getCuboidsWithLiveTransforms: () => [],
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'activity_logger.js'), 'utf8'), sb);
+  const L = sb.__CVAT3DPRO_LOGGER__;
+  const U = sb.__CVAT3DPRO_LOG_UTILS__;
+
+  assert.strictEqual(U.DEFAULT_LOG_CONFIG.maxEvents, 50000);
+  assert.strictEqual(U.DEFAULT_LOG_CONFIG.maxSessions, 2000);
+  const bigSan = U.sanitizeWorklogStore({ config: { maxEvents: 500000, maxSessions: 10000, localServerSync: true } });
+  assert.strictEqual(bigSan.config.maxEvents, 500000);
+  assert.strictEqual(bigSan.config.maxSessions, 10000);
+  assert.strictEqual(bigSan.config.localServerSync, true);
+
+  L.startActivityLogger({});
+  L.logAction('tool_fit', 'smart', { clientID: 1 });
+
+  // 1. Local folder picker writes all 4 files cleanly
+  const pickRes = await L.pickLocalLogDirectory();
+  assert.strictEqual(pickRes.ok, true);
+  assert.strictEqual(pickRes.dirName, 'cvat-logs-disk');
+  assert.ok(writtenFiles['cvat3dpro_worklog.json'] && writtenFiles['cvat3dpro_worklog.json'].includes('tool_fit'));
+  assert.ok(writtenFiles['cvat3dpro_sessions.csv'] && writtenFiles['cvat3dpro_frames.csv'] && writtenFiles['cvat3dpro_events.csv']);
+  let snap = L.getLiveSnapshot();
+  assert.strictEqual(snap.localSync.dirConnected, true);
+  assert.strictEqual(snap.localSync.dirName, 'cvat-logs-disk');
+
+  L.disconnectLocalLogDirectory();
+  assert.strictEqual(L.getLiveSnapshot().localSync.dirConnected, false);
+
+  // 2. Local :5055 HTTP server sync sends incremental unseen events without duplicates
+  await L.updateConfig({ localServerSync: true });
+  assert.strictEqual(postCalls.length, 1);
+  assert.strictEqual(postCalls[0].url, 'http://127.0.0.1:5055/api/vf3d/worklog');
+  assert.ok(postCalls[0].opts.body.events.some((e) => e.type === 'tool_fit'));
+  assert.strictEqual(L.getLiveSnapshot().localSync.serverStatus, 'ok');
+
+  // Second flush with only 1 new event sends ONLY the new event, not re-sending old ones
+  L.logAction('tool_yaw_align', 'smart', { clientID: 2 });
+  await L.flushNow(false);
+  assert.strictEqual(postCalls.length, 2);
+  assert.strictEqual(postCalls[1].opts.body.events.length, 1);
+  assert.strictEqual(postCalls[1].opts.body.events[0].type, 'tool_yaw_align');
+
+  // 3. UI Panel & Popup wiring checks
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const popupHtmlSrc = fs.readFileSync(path.join(EXT_DIR, 'popup.html'), 'utf8');
+  assert.ok(panelSrc.includes('log-limit-select') && panelSrc.includes('log-pick-dir-btn') && panelSrc.includes('log-server-sync-cb'));
+  assert.ok(popupHtmlSrc.includes('selWorklogLimit') && popupHtmlSrc.includes('optWorklogServerSync'));
+});
+
+runTest('ground_plane_depth_and_range_color_modes', () => {
+  // 1. Settings defaults & bidirectional sync between groundColorMode and groundCameraZones
+  assert.strictEqual(M.DEFAULT_SETTINGS.groundColorMode, 'cam360');
+  const sDepth = M.sanitizeSettings({ groundColorMode: 'depth' });
+  assert.strictEqual(sDepth.groundColorMode, 'depth');
+  assert.strictEqual(sDepth.groundCameraZones, false);
+  const sRange = M.sanitizeSettings({ groundColorMode: 'range' });
+  assert.strictEqual(sRange.groundColorMode, 'range');
+  assert.strictEqual(sRange.groundCameraZones, false);
+  const sLegacyOff = M.sanitizeSettings({ groundCameraZones: false });
+  assert.strictEqual(sLegacyOff.groundColorMode, 'solid');
+  assert.strictEqual(sLegacyOff.groundCameraZones, false);
+
+  // 2. Pure depth & range color ramp helpers
+  const lowCol = M.groundDepthToRgb01(-0.5);
+  const midCol = M.groundDepthToRgb01(0.0);
+  const highCol = M.groundDepthToRgb01(0.5);
+  assert.ok(lowCol[2] > lowCol[0] && lowCol[2] > 0.8, 'Deep low terrain (-0.5m) maps to blue');
+  assert.ok(midCol[1] > midCol[0] && midCol[1] > midCol[2], 'Level terrain (0m) maps to emerald green');
+  assert.ok(highCol[0] > highCol[1] && highCol[0] > 0.85, 'Elevated terrain (+0.5m) maps to coral red');
+
+  const nearCol = M.groundRangeToRgb01(0);
+  const midRangeCol = M.groundRangeToRgb01(27.5);
+  const farCol = M.groundRangeToRgb01(55);
+  assert.ok(nearCol[0] > nearCol[2] && nearCol[0] > 0.85, 'Near 0m ground maps to red');
+  assert.ok(midRangeCol[1] > midRangeCol[0] && midRangeCol[1] > 0.7, 'Mid 27.5m ground maps to green');
+  assert.ok(farCol[2] > farCol[0] && farCol[2] > 0.85, 'Far 55m+ ground maps to blue');
+
+  // 3. GPU ground shader uniform switching (cam360=1 -> depth=2 -> range=3 -> solid=0) in-place
+  class MockAttr {
+    constructor(a, sz) { this.array = a; this.itemSize = sz; this.count = Math.floor(a.length / sz); }
+  }
+  class MockGeo {
+    constructor(p, c) { this.attrs = {}; if (p) this.attrs.position = p; if (c) this.attrs.color = c; }
+    getAttribute(k) { return this.attrs[k] || null; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    computeBoundingSphere() {}
+  }
+  class MockMat { constructor(o = {}) { Object.assign(this, o); } }
+  class MockMesh { constructor(g, m) { this.geometry = g; this.material = m; this.position = { x: 0, y: 0, z: 0 }; this.userData = {}; } }
+
+  const pts = [];
+  for (let gx = -20; gx <= 20; gx += 4) {
+    for (let gy = -20; gy <= 20; gy += 4) {
+      pts.push(gx, gy, -1.75 + gx * 0.02);
+    }
+  }
+  const pArr = new Float32Array(pts);
+  const scene = {
+    isScene: true,
+    children: [{ isPoints: true, name: 'base', geometry: new MockGeo(new MockAttr(pArr, 3), new MockAttr(new Float32Array(pArr.length).fill(0.5), 3)), material: new MockMat({ size: 1 }) }],
+    add(x) { this.children.push(x); },
+    remove(x) { this.children = this.children.filter((c) => c !== x); },
+  };
+  const liveCfg = M.sanitizeSettings({ showGroundPlane: true, groundColorMode: 'depth' });
+  const sb = {
+    window: null,
+    addEventListener: () => {},
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      getSettings: () => liveCfg,
+      get3DRuntime: () => ({ job: { id: 1 }, frameNumber: 0, canvasInstance: {} }),
+      findCanvas3DViewsAndObjects: () => ({
+        views: { perspective: { scene, camera: { isCamera: true } } },
+        cube: { perspective: new MockMesh(new MockGeo(), new MockMat()) },
+      }),
+      findPointsObjectsInScene: (sc) => sc.children.filter((c) => c.isPoints),
+      getCuboidsWithLiveTransforms: () => [],
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'point_cloud_fx.js'), 'utf8'), sb);
+
+  sb.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  const gMesh = scene.children.find((c) => c && c.name === 'cvat3dpro_ground_mesh');
+  assert.ok(gMesh, 'Ground mesh must exist');
+  const sh = {
+    uniforms: {},
+    vertexShader: '#include <common>\n#include <begin_vertex>\n}',
+    fragmentShader: '#include <common>\n#include <color_fragment>\n}',
+  };
+  gMesh.material.onBeforeCompile(sh);
+  assert.ok(
+    sh.fragmentShader.includes('uGroundColorMode') &&
+    sh.fragmentShader.includes('uGroundPlaneA') &&
+    sh.fragmentShader.includes('uGroundPlaneB') &&
+    sh.fragmentShader.includes('uGroundRefZ') &&
+    sh.fragmentShader.includes('reliefMask'),
+  );
+  assert.ok(!sh.fragmentShader.includes('vC3pGPos.z - uGroundRefZ') && !sh.fragmentShader.includes('zeroDist'));
+  assert.strictEqual(sh.uniforms.uGroundColorMode.value, 2, 'depth mode maps to shader code 2');
+  assert.ok(Math.abs(sh.uniforms.uGroundPlaneA.value - 0.02) < 0.008, 'detrends X slope');
+  assert.ok(Math.abs(sh.uniforms.uGroundPlaneB.value) < 0.008, 'detrends Y slope');
+  assert.ok(Math.abs(sh.uniforms.uGroundRefZ.value - (-1.75)) < 0.08);
+  assert.strictEqual(sh.uniforms.uCamZonesOn.value, 0);
+
+  liveCfg.groundColorMode = 'range';
+  sb.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  assert.strictEqual(scene.children.find((c) => c && c.name === 'cvat3dpro_ground_mesh'), gMesh, 'Must update in-place');
+  assert.strictEqual(sh.uniforms.uGroundColorMode.value, 3, 'range mode maps to shader code 3');
+
+  liveCfg.groundColorMode = 'solid';
+  sb.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  assert.strictEqual(sh.uniforms.uGroundColorMode.value, 0, 'solid mode maps to shader code 0');
+
+  liveCfg.groundColorMode = 'cam360';
+  liveCfg.groundCameraZones = true;
+  sb.__CVAT3DPRO_POINTFX__.syncPointCloudFX({}, false);
+  assert.strictEqual(sh.uniforms.uGroundColorMode.value, 1, 'cam360 mode maps to shader code 1');
+
+  // 4. UI, HUD & CSS wiring checks
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_styles.css'), 'utf8');
+  const hudSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'overlay3d_hud.js'), 'utf8');
+  assert.ok(panelSrc.includes('ground-mode-select') && panelSrc.includes('ground-depth-legend') && panelSrc.includes('ground-range-legend'));
+  assert.ok(panelSrc.includes('⛰ Lồi lõm (ΔZ)') && panelSrc.includes("'-0.5m'") && panelSrc.includes("'+0.5m'"));
+  assert.ok(hudSrc.includes('groundSurface.plane[0]') && hudSrc.includes('groundSurface.plane[1]'));
+  assert.ok(cssSrc.includes('.cvat3dpro-ground-depth-grad') && cssSrc.includes('.cvat3dpro-ground-range-grad'));
+});
+
+runTest('ground_locked_spawn_preview_ray_intersection_and_one_undo_commit', () => {
+  // 1. Settings defaults & sanitization
+  assert.strictEqual(M.DEFAULT_SETTINGS.autoGroundOnSpawn, true);
+  assert.strictEqual(M.DEFAULT_SETTINGS.autoPriorOnSpawn, false);
+  assert.strictEqual(M.DEFAULT_SETTINGS.autoFitOnSpawn, false);
+  const sanDef = M.sanitizeSettings({});
+  assert.strictEqual(sanDef.autoGroundOnSpawn, true);
+  assert.strictEqual(sanDef.autoPriorOnSpawn, false);
+  assert.strictEqual(sanDef.autoFitOnSpawn, false);
+  const sanCustom = M.sanitizeSettings({ autoGroundOnSpawn: false, autoPriorOnSpawn: true, autoFitOnSpawn: true });
+  assert.strictEqual(sanCustom.autoGroundOnSpawn, false);
+  assert.strictEqual(sanCustom.autoPriorOnSpawn, true);
+  assert.strictEqual(sanCustom.autoFitOnSpawn, true);
+
+  // Build camera matrices helper (Z-up right-handed, camera looks along local -Z)
+  const makeLookAtMatrices = (eye, target) => {
+    const fx = target[0] - eye[0];
+    const fy = target[1] - eye[1];
+    const fz = target[2] - eye[2];
+    const fl = Math.hypot(fx, fy, fz);
+    const zx = -fx / fl;
+    const zy = -fy / fl;
+    const zz = -fz / fl; // camera local +Z points away from target
+    // right = up(0,0,1) x z
+    let rx = 0 * zz - 1 * zy;
+    let ry = 1 * zx - 0 * zz;
+    let rz = 0 * zy - 0 * zx;
+    const rl = Math.hypot(rx, ry, rz);
+    rx /= rl;
+    ry /= rl;
+    rz /= rl;
+    // trueUp = z x right
+    const ux = zy * rz - zz * ry;
+    const uy = zz * rx - zx * rz;
+    const uz = zx * ry - zy * rx;
+
+    const matrixWorld = [
+      rx, ry, rz, 0,
+      ux, uy, uz, 0,
+      zx, zy, zz, 0,
+      eye[0], eye[1], eye[2], 1,
+    ];
+    const viewMatrix = [
+      rx, ux, zx, 0,
+      ry, uy, zy, 0,
+      rz, uz, zz, 0,
+      -(rx * eye[0] + ry * eye[1] + rz * eye[2]),
+      -(ux * eye[0] + uy * eye[1] + uz * eye[2]),
+      -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+      1,
+    ];
+    return { matrixWorld, viewMatrix };
+  };
+
+  const makePerspectiveProj = (fovDeg = 60, aspect = 1.6, near = 0.1, far = 500) => {
+    const f = 1 / Math.tan(((fovDeg * Math.PI) / 180) * 0.5);
+    const nf = 1 / (near - far);
+    return [
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, 2 * far * near * nf, 0,
+    ];
+  };
+
+  // 2. Ray extraction + sloped ground convergence
+  const slopePts = [];
+  const trueSlopeZ = (x, y) => -1.73 + 0.05 * x - 0.03 * y;
+  for (let gx = -25; gx <= 40; gx += 2) {
+    for (let gy = -25; gy <= 25; gy += 2) {
+      slopePts.push(gx, gy, trueSlopeZ(gx, gy));
+    }
+  }
+  const slopeArr = new Float32Array(slopePts);
+  const surface = M.buildGroundSurfaceModel(slopeArr);
+  assert.ok(surface && surface.ok, 'Sloped road surface must build');
+
+  const eye = [0, -10, 8];
+  const lookTarget = [12, 4, trueSlopeZ(12, 4)];
+  const { matrixWorld, viewMatrix } = makeLookAtMatrices(eye, lookTarget);
+  const projMat = makePerspectiveProj(60, 1.6, 0.1, 500);
+
+  const rayMw = M.computeCameraRayFromNdc(0, 0, matrixWorld, projMat, null);
+  const rayVm = M.computeCameraRayFromNdc(0, 0, null, projMat, viewMatrix);
+  assert.ok(rayMw && rayVm && !rayMw.isOrtho);
+  for (let i = 0; i < 3; i++) {
+    assert.ok(Math.abs(rayMw.origin[i] - rayVm.origin[i]) < 1e-6);
+    assert.ok(Math.abs(rayMw.dir[i] - rayVm.dir[i]) < 1e-6);
+  }
+
+  const hit = M.intersectCameraRayWithGroundSurface(rayMw.origin, rayMw.dir, surface, -1.73, { zOffset: 0, maxRadius: 65 });
+  assert.ok(hit && hit.ok && !hit.horizonClamped);
+  const expectedZ = M.sampleGroundSurfaceZ(surface, hit.x, hit.y, -1.73);
+  assert.ok(Math.abs(hit.x - 12) < 0.25 && Math.abs(hit.y - 4) < 0.25, `Expected hit near (12,4), got (${hit.x.toFixed(2)}, ${hit.y.toFixed(2)})`);
+  assert.ok(Math.abs(hit.z - expectedZ) < 0.02, 'Ray intersection must converge cleanly to sloped ground height');
+
+  // Orthographic ray branch check
+  const orthoProj = [0.05, 0, 0, 0, 0, 0.08, 0, 0, 0, 0, -0.01, 0, 0, 0, 0, 1];
+  const rayOrtho = M.computeCameraRayFromNdc(0.5, -0.5, matrixWorld, orthoProj);
+  assert.ok(rayOrtho && rayOrtho.isOrtho);
+
+  // Upward sky ray must clamp safely onto ground within <= 65m instead of floating in sky
+  const { matrixWorld: skyMw } = makeLookAtMatrices([0, 0, 1.5], [20, 0, 6.0]);
+  const skyRay = M.computeCameraRayFromNdc(0, 0.85, skyMw, projMat);
+  const skyHit = M.intersectCameraRayWithGroundSurface(skyRay.origin, skyRay.dir, surface, -1.73, { maxRadius: 65 });
+  assert.ok(skyHit && skyHit.ok && skyHit.horizonClamped === true);
+  assert.ok(skyHit.distEgo <= 65.01, `Horizon-clamped ray must stay within 65m, got ${skyHit.distEgo}`);
+  assert.ok(Math.abs(skyHit.z - M.sampleGroundSurfaceZ(surface, skyHit.x, skyHit.y, -1.73)) < 0.02);
+
+  // 3. computeSpawnGroundedPoints combining anchor + prior + yaw + ground tilt in one array
+  const floatingRaw = [2, -3, 6.5, 0, 0, 0, 2.0, 2.0, 1.5];
+  const gRes = M.computeSpawnGroundedPoints(floatingRaw, {
+    anchor: { x: 14, y: 2, groundZ: trueSlopeZ(14, 2), altBypass: false },
+    positions: slopeArr,
+    surface,
+    rawGroundZ: -1.73,
+    groundZOffset: 0,
+    autoGround: true,
+    tiltToSlope: true,
+    autoPrior: true,
+    labelName: 'car',
+    newBoxYawDeg: -90,
+  });
+  assert.strictEqual(gRes.changed, true);
+  assert.strictEqual(gRes.groundSnapped, true);
+  assert.strictEqual(gRes.usedAnchor, true);
+  assert.strictEqual(gRes.priorApplied, true);
+  assert.strictEqual(gRes.oriented, true);
+  assert.ok(Math.abs(gRes.points[0] - 14) < 1e-4 && Math.abs(gRes.points[1] - 2) < 1e-4);
+  assert.ok(Math.abs(gRes.points[5] - (-Math.PI / 2)) < 1e-4);
+  assert.deepStrictEqual([gRes.points[6], gRes.points[7], gRes.points[8]], [4.5, 1.9, 1.55]);
+  const bottomAfter = gRes.points[2] - gRes.points[8] * 0.5;
+  assert.ok(Math.abs(bottomAfter - trueSlopeZ(14, 2)) < 0.12, `BottomZ ${bottomAfter.toFixed(3)} should sit flush near ${trueSlopeZ(14, 2).toFixed(3)}`);
+
+  const altRes = M.computeSpawnGroundedPoints(floatingRaw, {
+    anchor: { x: 14, y: 2, groundZ: trueSlopeZ(14, 2), altBypass: true },
+    positions: slopeArr,
+    surface,
+    rawGroundZ: -1.73,
+    autoGround: true,
+  });
+  assert.strictEqual(altRes.groundSnapped, false);
+  assert.strictEqual(altRes.points[2], 6.5);
+
+  // 4. smart_tools.js live Draw preview lock + 1-Undo spawn commit + Alt bypass
+  const cubePersp = {
+    position: { x: 0, y: 0, z: 12.0 },
+    rotation: { x: 0, y: 0, z: 0 },
+    scale: { x: 4.5, y: 1.9, z: 1.55 },
+    parent: {},
+    visible: true,
+    updateMatrixWorld() {},
+  };
+  const perspCam = {
+    matrixWorld: { elements: matrixWorld },
+    matrixWorldInverse: { elements: viewMatrix },
+    projectionMatrix: { elements: projMat },
+    updateMatrixWorld() {},
+  };
+  let livePreviewEvents = [];
+  let statesList = [{ clientID: 1, shapeType: 'cuboid', points: [5, 0, trueSlopeZ(5, 0) + 0.8, 0, 0, 0, 4, 2, 1.5] }];
+  const updateLog = [];
+  const smartCfg = M.sanitizeSettings({ autoGroundOnSpawn: true, autoPriorOnSpawn: false, autoFitOnSpawn: false, tiltBoxToGround: true });
+  const smSandbox = {
+    window: null,
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: (ev) => { if (ev && ev.type === 'cvat:3d-live-preview') livePreviewEvents.push(ev.detail); },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      getSettings: () => smartCfg,
+      updateSettings: (patch) => Object.assign(smartCfg, patch),
+      get3DRuntime: () => ({ job: { id: 7, taskId: 2 }, frameNumber: 0, activatedStateID: null, states: statesList, canvasInstance: {} }),
+      findCanvas3DViewsAndObjects: () => ({
+        views: {
+          perspective: {
+            camera: perspCam,
+            scene: { children: [{ isPoints: true, geometry: { getAttribute: () => ({ array: slopeArr }) } }] },
+          },
+        },
+        cube: { perspective: cubePersp },
+      }),
+      findPointsObjectsInScene: (sc) => sc.children.filter((c) => c.isPoints),
+      getCuboidsWithLiveTransforms: () => statesList.map((s) => ({ ...s, isActive: false, isLive: false })),
+      updateCuboidPoints: async (_store, stObj, nextPts) => {
+        stObj.points = [...nextPts];
+        updateLog.push({ id: stObj.clientID, pts: [...nextPts] });
+        return true;
+      },
+    },
+  };
+  smSandbox.window = smSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'smart_tools.js'), 'utf8'), smSandbox);
+  smSandbox.__CVAT3DPRO_SMART__.startSmartTools({});
+
+  // Move cursor over perspective while CVAT tries to place preview box high in sky (z=12)
+  const assist = smSandbox.__CVAT3DPRO_SMART__.syncDrawPreviewToGround({}, { ndcX: 0, ndcY: 0, altKey: false });
+  assert.ok(assist && assist.active && assist.locked && !assist.altBypass);
+  assert.ok(livePreviewEvents.length >= 1 && livePreviewEvents[0].mode === 'draw');
+  assert.ok(Math.abs(cubePersp.position.x - hit.x) < 1e-4 && Math.abs(cubePersp.position.y - hit.y) < 1e-4);
+  assert.ok(Math.abs((cubePersp.position.z - 1.55 * 0.5) - hit.z) < 0.02, 'Draw preview box must sit flush on sloped ground');
+
+  // User clicks -> CVAT adds box #501 with high Z=15 -> post-spawn commits ground anchor in 1 Undo step
+  const box501 = { clientID: 501, shapeType: 'cuboid', label: { name: 'Car' }, points: [1.5, -2.0, 15.0, 0, 0, 0, 4.5, 1.9, 1.55] };
+  statesList.push(box501);
+  smSandbox.__CVAT3DPRO_SMART__.handleStoreChangeForAutoOrient({});
+  assert.strictEqual(updateLog.length, 1, 'Spawn landing must commit in 1 Undo step');
+  assert.strictEqual(updateLog[0].id, 501);
+  assert.ok(Math.abs(box501.points[0] - hit.x) < 1e-4 && Math.abs(box501.points[1] - hit.y) < 1e-4);
+  assert.ok(Math.abs((box501.points[2] - 1.55 * 0.5) - hit.z) < 0.12);
+
+  // Alt held -> bypass ground lock both in preview and post-spawn commit
+  cubePersp.position.z = 12.0;
+  const altAssist = smSandbox.__CVAT3DPRO_SMART__.syncDrawPreviewToGround({}, { ndcX: 0, ndcY: 0, altKey: true });
+  assert.ok(altAssist && altAssist.altBypass === true && altAssist.locked === false);
+  assert.strictEqual(cubePersp.position.z, 12.0, 'Holding Alt must preserve elevated preview Z');
+  const box502 = { clientID: 502, shapeType: 'cuboid', points: [hit.x, hit.y, 12.0, 0, 0, 0, 4.5, 1.9, 1.55] };
+  statesList.push(box502);
+  smSandbox.__CVAT3DPRO_SMART__.handleStoreChangeForAutoOrient({});
+  assert.strictEqual(updateLog.length, 1, 'Alt bypass must NOT snap newly spawned overhead cuboid down to ground');
+  assert.strictEqual(box502.points[2], 12.0);
+  smSandbox.__CVAT3DPRO_SMART__.stopSmartTools();
+
+  // 5. overlay3d_hud.js & ui_panel.js live HUD render + wiring checks
+  const hudSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'overlay3d_hud.js'), 'utf8');
+  const panelSrc2 = fs.readFileSync(path.join(EXT_DIR, 'page', 'ui_panel.js'), 'utf8');
+  assert.ok(hudSrc.includes('syncDrawPreviewToGround') && hudSrc.includes('drawSpawnLandingAssist') && hudSrc.includes('Sát đất'));
+  assert.ok(panelSrc2.includes('autoGroundOnSpawn') && panelSrc2.includes('autoPriorOnSpawn') && panelSrc2.includes('autoFitOnSpawn'));
+
+  let arcCount = 0;
+  let lineCount = 0;
+  const fillTexts = [];
+  const hudCtx = {
+    save() {},
+    restore() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() { lineCount++; },
+    quadraticCurveTo() {},
+    arc() { arcCount++; },
+    fill() {},
+    stroke() {},
+    setLineDash() {},
+    measureText: (t) => ({ width: String(t || '').length * 6 }),
+    fillText: (t) => { fillTexts.push(String(t)); },
+  };
+  const hudAssistMock = {
+    active: true,
+    locked: true,
+    altBypass: false,
+    points: [hit.x, hit.y, hit.z + 1.55 * 0.5, 0, 0, 0, 4.5, 1.9, 1.55],
+    groundZ: hit.z,
+    liftM: 0,
+    horizonClamped: false,
+  };
+  const hudSandbox = {
+    window: null,
+    document: { querySelector: () => null, querySelectorAll: () => [] },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: { getSettings: () => smartCfg },
+    __CVAT3DPRO_SMART__: { getDrawAssistState: () => hudAssistMock },
+  };
+  hudSandbox.window = hudSandbox;
+  vm.runInNewContext(hudSrc, hudSandbox);
+  hudSandbox.__CVAT3DPRO_HUD__.drawSpawnLandingAssist(hudCtx, viewMatrix, projMat, 1280, 720, surface, smartCfg);
+  assert.ok(arcCount >= 3, `Expected always-on top pin + outer ring + center ground dot arcs even at liftM=0, got ${arcCount}`);
+  assert.ok(lineCount >= 10, `Expected local grid + footprint + vertical plumb-line + crosshair segments, got ${lineCount}`);
+  assert.ok(fillTexts.some((t) => t.includes('Sát đất')), 'Expected Sát đất status pill rendered at liftM=0');
 });
 
 await Promise.all(pendingTests);

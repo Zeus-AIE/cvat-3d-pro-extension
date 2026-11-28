@@ -465,6 +465,221 @@
     ctx.restore();
   }
 
+  function drawSpawnLandingAssist(ctx, viewMat, projMat, width, height, groundSurface, settings) {
+    const smart = window.__CVAT3DPRO_SMART__;
+    if (!smart || typeof smart.getDrawAssistState !== 'function') return;
+    const assist = smart.getDrawAssistState();
+    if (!assist || !assist.active || !assist.points || assist.points.length < 9) return;
+
+    const [cx, cy, cz, , , rz, l, w, h] = assist.points;
+    const gz = Number(assist.groundZ);
+    if (![cx, cy, cz, gz, l, w, h].every(Number.isFinite)) return;
+
+    const hl = Math.abs(l) * 0.5;
+    const hw = Math.abs(w) * 0.5;
+    const hh = Math.abs(h) * 0.5;
+    const c = Math.cos(rz || 0);
+    const s = Math.sin(rz || 0);
+    const zOff = Number(settings && settings.rangeRingGroundZOffset) || 0;
+    const baseFbZ = gz - zOff;
+    const sampleGridZ = (gx, gy) => (groundSurface && groundSurface.ok
+      ? M.sampleGroundSurfaceZ(groundSurface, gx, gy, baseFbZ) + zOff
+      : gz);
+
+    ctx.save();
+
+    // 1. Lightweight local ground landing grid patch when global ground plane is off
+    if (!settings || !settings.showGroundPlane) {
+      const gx0 = Math.round(cx);
+      const gy0 = Math.round(cy);
+      const span = 3;
+      ctx.strokeStyle = assist.altBypass ? 'rgba(245, 158, 11, 0.20)' : 'rgba(34, 211, 238, 0.22)';
+      ctx.lineWidth = 1;
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+      ctx.beginPath();
+      for (let d = -span; d <= span; d += 1) {
+        const x = gx0 + d;
+        drawWorldSeg(ctx, viewMat, projMat, width, height, [x, gy0 - span, sampleGridZ(x, gy0 - span)], [x, gy0 + span, sampleGridZ(x, gy0 + span)]);
+        const y = gy0 + d;
+        drawWorldSeg(ctx, viewMat, projMat, width, height, [gx0 - span, y, sampleGridZ(gx0 - span, y)], [gx0 + span, y, sampleGridZ(gx0 + span, y)]);
+      }
+      ctx.stroke();
+    }
+
+    // 2. Ground footprint rectangle & forward +X arrow at z = gz
+    const corners2D = [[-hl, -hw], [hl, -hw], [hl, hw], [-hl, hw]].map(([lx, ly]) => {
+      const wx = cx + c * lx - s * ly;
+      const wy = cy + s * lx + c * ly;
+      return [wx, wy, gz + 0.015];
+    });
+    const projectedCorners = corners2D.map((pt) => M.projectWorldToScreen(viewMat, projMat, width, height, pt[0], pt[1], pt[2]));
+    const footStroke = assist.altBypass ? '#f59e0b' : (assist.locked ? '#22d3ee' : '#94a3b8');
+    const footFill = assist.altBypass ? 'rgba(245, 158, 11, 0.14)' : (assist.locked ? 'rgba(34, 211, 238, 0.16)' : 'rgba(148, 163, 184, 0.10)');
+
+    if (projectedCorners.every(Boolean)) {
+      ctx.beginPath();
+      ctx.moveTo(projectedCorners[0][0], projectedCorners[0][1]);
+      for (let i = 1; i < projectedCorners.length; i++) {
+        ctx.lineTo(projectedCorners[i][0], projectedCorners[i][1]);
+      }
+      ctx.closePath();
+      ctx.fillStyle = footFill;
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = footStroke;
+    ctx.lineWidth = 2.0;
+    if (typeof ctx.setLineDash === 'function') ctx.setLineDash(assist.altBypass ? [5, 3] : []);
+    ctx.beginPath();
+    for (let i = 0; i < 4; i++) {
+      drawWorldSeg(ctx, viewMat, projMat, width, height, corners2D[i], corners2D[(i + 1) % 4]);
+    }
+    ctx.stroke();
+
+    // Forward +X heading arrow on ground
+    const tipDist = hl + 0.65;
+    const headBaseDist = hl + 0.35;
+    const arrowTail = [cx, cy, gz + 0.03];
+    const arrowTip = [cx + c * tipDist, cy + s * tipDist, gz + 0.03];
+    const wingL = [cx + c * headBaseDist - s * 0.22, cy + s * headBaseDist + c * 0.22, gz + 0.03];
+    const wingR = [cx + c * headBaseDist + s * 0.22, cy + s * headBaseDist - c * 0.22, gz + 0.03];
+    if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+    ctx.strokeStyle = '#ff4d4f';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    drawWorldSeg(ctx, viewMat, projMat, width, height, arrowTail, arrowTip);
+    drawWorldSeg(ctx, viewMat, projMat, width, height, arrowTip, wingL);
+    drawWorldSeg(ctx, viewMat, projMat, width, height, arrowTip, wingR);
+    ctx.stroke();
+
+    // 3. Always-on Vertical Center Plumb-Line & Ground Target Crosshair (default ground-locked + Alt elevated)
+    const gndPt = [cx, cy, gz];
+    const liftM = Number(assist.liftM) || 0;
+    const isElevated = Math.abs(liftM) > 0.06;
+    const pinCol = (assist.altBypass || isElevated) ? '#f59e0b' : (assist.locked ? '#22d3ee' : '#94a3b8');
+    const pinHalo = 'rgba(0, 0, 0, 0.65)';
+    const topAnchorPt = isElevated ? [cx, cy, cz - hh] : [cx, cy, cz + hh + 0.45];
+
+    if (!isElevated) {
+      // Subtle vertical center axis through the box body down to ground anchor
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = pinHalo;
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      drawWorldSeg(ctx, viewMat, projMat, width, height, topAnchorPt, gndPt);
+      ctx.stroke();
+
+      ctx.strokeStyle = pinCol;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      drawWorldSeg(ctx, viewMat, projMat, width, height, topAnchorPt, gndPt);
+      ctx.stroke();
+
+      const topSc = M.projectWorldToScreen(viewMat, projMat, width, height, topAnchorPt[0], topAnchorPt[1], topAnchorPt[2]);
+      if (topSc) {
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(topSc[0], topSc[1], 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = pinCol;
+        ctx.fill();
+      }
+    } else {
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = pinHalo;
+      ctx.lineWidth = 3.4;
+      ctx.beginPath();
+      drawWorldSeg(ctx, viewMat, projMat, width, height, topAnchorPt, gndPt);
+      ctx.stroke();
+
+      ctx.strokeStyle = pinCol;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      drawWorldSeg(ctx, viewMat, projMat, width, height, topAnchorPt, gndPt);
+      ctx.stroke();
+    }
+
+    const gndSc = M.projectWorldToScreen(viewMat, projMat, width, height, gndPt[0], gndPt[1], gndPt[2]);
+    if (gndSc) {
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+      const [gxPx, gyPx] = gndSc;
+      // Dark contrast halo for crosshair & ring
+      ctx.strokeStyle = pinHalo;
+      ctx.lineWidth = 3.0;
+      ctx.beginPath();
+      ctx.moveTo(gxPx - 8, gyPx);
+      ctx.lineTo(gxPx + 8, gyPx);
+      ctx.moveTo(gxPx, gyPx - 8);
+      ctx.lineTo(gxPx, gyPx + 8);
+      ctx.stroke();
+
+      ctx.strokeStyle = pinCol;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(gxPx - 8, gyPx);
+      ctx.lineTo(gxPx + 8, gyPx);
+      ctx.moveTo(gxPx, gyPx - 8);
+      ctx.lineTo(gxPx, gyPx + 8);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(gxPx, gyPx, 6.5, 0, Math.PI * 2);
+      ctx.strokeStyle = pinHalo;
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+      ctx.strokeStyle = pinCol;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(gxPx, gyPx, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = pinCol;
+      ctx.fill();
+    }
+
+    // 4. Compact status pill near ground anchor
+    const badgeSc = M.projectWorldToScreen(viewMat, projMat, width, height, cx, cy, gz - 0.12);
+    if (badgeSc && badgeSc[0] >= 16 && badgeSc[0] <= width - 16 && badgeSc[1] >= 14 && badgeSc[1] <= height - 14) {
+      let badgeTxt = 'Bám đất: Tắt';
+      let borderCol = '#94a3b8';
+      let txtCol = '#cbd5e1';
+      if (assist.altBypass) {
+        const sign = assist.liftM >= 0 ? '+' : '';
+        badgeTxt = `Alt · Tự do (${sign}${Number(assist.liftM).toFixed(1)}m)`;
+        borderCol = '#f59e0b';
+        txtCol = '#fde68a';
+      } else if (assist.horizonClamped) {
+        badgeTxt = '✓ Sát đất (≤65m)';
+        borderCol = '#22d3ee';
+        txtCol = '#a5f3fc';
+      } else if (assist.locked) {
+        badgeTxt = '✓ Sát đất · giữ Alt đặt tự do';
+        borderCol = '#34d399';
+        txtCol = '#a7f3d0';
+      }
+
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+      ctx.font = '700 10.5px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const tw = ctx.measureText(badgeTxt).width;
+      const bw = Math.ceil(tw + 14);
+      const bh = 18;
+      const bx = Math.max(4, Math.min(width - bw - 4, badgeSc[0] - bw * 0.5));
+      const by = Math.max(4, Math.min(height - bh - 4, badgeSc[1] + 10));
+      drawRoundedRect(ctx, bx, by, bw, bh, 5);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.fill();
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = borderCol;
+      ctx.stroke();
+      ctx.fillStyle = txtCol;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badgeTxt, bx + bw * 0.5, by + bh * 0.5 + 0.5);
+    }
+
+    if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+    ctx.restore();
+  }
+
   function drawCuboidBadges(ctx, viewMat, projMat, w, h, cuboids, settings, host, qaHighlightId = null) {
     const drawDistance = !host.hasDistance && settings.showDistanceToEgo;
     const drawDims = Boolean(settings.showDimensionsOnBox);
@@ -564,6 +779,9 @@
     if (window.__CVAT3DPRO_CUBOIDFX__) {
       window.__CVAT3DPRO_CUBOIDFX__.syncCuboidFX(activeStore);
     }
+    if (window.__CVAT3DPRO_SMART__ && typeof window.__CVAT3DPRO_SMART__.syncDrawPreviewToGround === 'function') {
+      window.__CVAT3DPRO_SMART__.syncDrawPreviewToGround(activeStore);
+    }
 
     const bag = B.findCanvas3DViewsAndObjects(rt.canvasInstance);
     if (!bag || !bag.views || !bag.views.perspective) return;
@@ -593,6 +811,7 @@
           drawRingsAndCrosshair(ctx, viewMat, projMat, width, height, groundZ, settings, false);
         }
         drawCameraZoneLabelsOn3D(ctx, viewMat, projMat, width, height, groundZ, groundSurface, settings, false);
+        drawSpawnLandingAssist(ctx, viewMat, projMat, width, height, groundSurface, settings);
         drawCuboidShapeStyles(ctx, viewMat, projMat, width, height, cuboids, settings, qaHighlightId);
         drawSunkenCuboidsOverlay(ctx, viewMat, projMat, width, height, cuboids, groundSurface, groundZ, settings, false);
         drawCuboidBadges(ctx, viewMat, projMat, width, height, cuboids, settings, host, qaHighlightId);
@@ -676,7 +895,17 @@
         }
 
         if (screenPts.length >= 2) {
-          const gCol = M.parseHexColorRgb(settings.groundPlaneColor);
+          let gCol = M.parseHexColorRgb(settings.groundPlaneColor);
+          const gMode = settings.groundColorMode || (settings.groundCameraZones === false ? 'solid' : 'cam360');
+          if (gMode === 'depth' && groundSurface && Array.isArray(groundSurface.plane) && typeof M.groundDepthToRgb01 === 'function') {
+            const planeZ = (Number(groundSurface.plane[0]) || 0) * cx + (Number(groundSurface.plane[1]) || 0) * cy + (Number(groundSurface.plane[2]) || 0);
+            const dz = M.sampleGroundSurfaceZ(groundSurface, cx, cy, groundZ) - planeZ;
+            const [r01, g01, b01] = M.groundDepthToRgb01(dz);
+            gCol = { r: Math.round(r01 * 255), g: Math.round(g01 * 255), b: Math.round(b01 * 255) };
+          } else if (gMode === 'range' && typeof M.groundRangeToRgb01 === 'function') {
+            const [r01, g01, b01] = M.groundRangeToRgb01(Math.hypot(cx, cy));
+            gCol = { r: Math.round(r01 * 255), g: Math.round(g01 * 255), b: Math.round(b01 * 255) };
+          }
           const gOp = Math.max(0.05, Math.min(0.95, Number(settings.groundPlaneOpacity) || 0.26));
           ctx.beginPath();
           ctx.moveTo(screenPts[0][0], screenPts[0][1]);
@@ -741,5 +970,6 @@
   window.__CVAT3DPRO_HUD__ = {
     startOverlay3DHud,
     stopOverlay3DHud,
+    drawSpawnLandingAssist,
   };
 })();

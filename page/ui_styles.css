@@ -527,6 +527,20 @@ canvas.cvat3dpro-proj2d-canvas {
   background: linear-gradient(90deg, #3894f5 0%, #0fccc7 24%, #33db57 48%, #fad124 70%, #fa731f 86%, #eb2e7a 100%);
 }
 
+.cvat3dpro-ground-depth-grad {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2563eb 0%, #06b6d4 28%, #22c55e 50%, #facc15 72%, #ef4444 100%);
+}
+
+.cvat3dpro-ground-range-grad {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ef4444 0%, #f59e0b 25%, #22c55e 50%, #06b6d4 75%, #3b82f6 100%);
+}
+
 .cvat3dpro-select-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1644,4 +1658,27 @@ body.cvat3dpro-active.cvat3dpro-compact-ui .cvat-objects-sidebar .ant-select-sel
   opacity: 0.65;
   text-align: center;
   padding: 8px 4px;
+}
+
+.cvat3dpro-log-local {
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cvat3dpro-drawer .cvat3dpro-log-local {
+  background: rgba(6, 78, 59, 0.25);
+  border-color: rgba(52, 211, 153, 0.34);
+}
+
+.cvat3dpro-log-local-status {
+  font-size: 9.5px;
+  opacity: 0.85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

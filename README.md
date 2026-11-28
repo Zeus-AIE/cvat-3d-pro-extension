@@ -15,21 +15,39 @@
   - Tự động chiếu hộp 3D (khung dây, mặt đầu xe, hướng mũi tên, hộp bao 2D, khoảng cách và cảnh báo tầm xa) và **vòng cự ly mặt đường (`10/20/30/50m`)** lên các khung ảnh camera 360° 2D ngay khi bạn vẽ mới, kéo, xoay hoặc chỉnh kích thước hộp 3D.
   - Hỗ trợ **Auto 360°** chạy ngay lập tức không cần chuẩn bị file calib, cho phép xoay tinh chỉnh chung hoặc xoay nhanh từng góc camera ngay trên tiêu đề ảnh; tự động phát sáng thẻ camera 360° có chứa cuboid đang chọn (`★ #ID`) và đưa thẻ nhìn rõ nhất lên đầu.
   - Rê chuột xem nổi bật đối tượng, bấm chọn nhanh hoặc nháy đúp vào hộp trên ảnh 2D để khóa tiêu điểm tới đúng cuboid 3D tương ứng; tự động tránh chồng lớp khi host đã tích hợp chiếu 2D sẵn.
+
+  ![Chiếu 3D sang 2D, Vòng cự ly 2D & Vùng màu Camera 360°](docs/images/01_camera_zones_3d_2d.png)
+
 - **Nhật ký thời gian làm việc & Thao tác (`Tab Log`)**:
   - Tự động đếm thời gian làm việc thực tế (**Active**), tự tách thời gian nghỉ (**Idle**), thời gian rời tab (**Away**) và thời gian chi tiết trên từng frame (`s/frame`, `box/giờ`).
-  - Ghi nhận toàn bộ lịch sử tạo/sửa/xóa/chọn cuboid, chuyển frame, hoàn tác (`Undo/Redo`), lưu bài (`Save`) và sử dụng công cụ (`T`, `Y`, `A`, `B`, `R`, `W`, `S`, `Q`, Gizmo, 2D); xuất dữ liệu dạng **JSON**, **CSV Log**, **CSV Phiên**, **CSV Frame** để phân tích hiệu suất.
+  - Ghi nhận toàn bộ lịch sử tạo/sửa/xóa/chọn cuboid, chuyển frame, hoàn tác (`Undo/Redo`), lưu bài (`Save`) và sử dụng công cụ (`T`, `Y`, `A`, `B`, `R`, `W`, `S`, `I`, Gizmo, 2D); xuất dữ liệu dạng **JSON**, **CSV Log**, **CSV Phiên**, **CSV Frame** để phân tích hiệu suất.
+
+  ![Nhật ký thời gian làm việc & Xuất dữ liệu phân tích](docs/images/06_worklog_analytics.png)
+
 - **Mặt đất tham chiếu, Vùng màu Camera 360° & Nghiêng hộp bám dốc tự động**:
   - Hiển thị lớp mặt đất ảo chia **vùng màu theo từng góc camera 360°** (gắn nhãn màu khớp trực tiếp với từng thẻ ảnh 2D để đối chiếu nhanh), kèm lưới ô vuông tùy chỉnh mật độ, độ trong suốt, màu đơn sắc và cao độ `Z+`.
   - Cảnh báo trực quan phần hộp bị chìm dưới mặt đường ở cả góc nhìn 3D (`Perspective`), nhìn ngang (`Side`) và chính diện (`Front`).
   - Hỗ trợ **nghiêng hộp theo độ dốc và nghiêng ngang của mặt đường** để cả 4 góc đáy bám sát địa hình thực tế, tránh lún hoặc hở góc trên đường dốc.
+
+  ![Nền đất giả, Báo lún đỏ & Tự nghiêng bám dốc (Z / B)](docs/images/02_ground_slope_sunken.png)
+
 - **Khóa trục X / Y / Z đặt ngoài khung hộp**:
   - Đặt bộ tay cầm riêng từng trục (`X` đỏ, `Y` xanh lá, `Z` xanh dương) gọn ở mép ngoài cạnh hộp trên các góc nhìn `Top / Side / Front`, giữ thoáng hoàn toàn phần điểm bên trong.
   - Di chuyển đồng bộ khối hộp cùng toàn bộ các điểm điều chỉnh, giữ `Shift` để căn tinh mịn, nháy đúp nút `Z` để chạm đất ngay.
-- **Hướng tạo hộp mới & Bộ công cụ gán nhãn thông minh**:
-  - Đặt trước góc hướng tạo hộp (`0°`, `+90°`, `-90°`, `180°` hoặc góc bất kỳ) để hộp mới sinh ra khớp ngay chiều xe quy định của dự án.
+
+  ![Khóa trục X/Y/Z đặt ngoài khung hộp trên Top, Side, Front](docs/images/04_ortho_axis_gizmo.png)
+
+- **Thanh công cụ kéo thả (`⋮⋮`), Tạo hộp bám đất & Bộ công cụ gán nhãn thông minh**:
+  - **Khóa bóng preview sát mặt đất ngay khi tạo hộp mới (`Bám đất khi tạo`)**: Chiếu thẳng tia chuột 3D xuống mặt đường thực tế (kể cả đường dốc, kèm khung chân chữ nhật & mũi tên hướng `+X`), không còn cảnh hộp bay lơ lửng trên bầu trời; giữ **`Alt`** nếu muốn đặt tự do trên cao, hỗ trợ thêm **`Cỡ chuẩn`** & **`Tự Fit`** gọn trong 1 bước `Undo`.
+  - Đặt trước góc hướng tạo hộp (`0°`, `+90°`, `-90°`, `180°` hoặc góc bất kỳ) để hộp mới sinh ra khớp ngay chiều xe quy định của dự án; kéo thả biểu tượng **`⋮⋮`** để đặt thanh công cụ nhanh ở bất kỳ đâu trên khung `Perspective`.
   - Tích hợp **Fit sát điểm (`T`)**, **Căn thẳng hướng (`Y`)**, **Khớp sát góc chữ L cố định kích thước (`A`)**, **Bám đất (`B`)**, **Áp kích thước chuẩn theo nhãn (`W`)**, **Đồng bộ kích thước theo Track (`S`)**, và **Kiểm & tắt lỗi QA (`I` / `Shift+I`)**.
+
+  ![Thanh công cụ nhanh kéo thả, Fit (T) & Khớp góc chữ L (A)](docs/images/03_smart_fit_lshape_dock.png)
+
 - **Hiển thị Point Cloud & Cuboid ổn định, sắc nét**:
   - Đổi 3 chế độ màu point cloud (`Màu gốc`, `Trắng #FFF`, `Theo chiều cao Z`), 18 hình dạng điểm (vuông, tròn, thoi, trái tim, tim rỗng, ngôi sao, tam giác, ngũ giác, lục giác, bông hoa, cỏ 4 lá...), cỡ điểm, độ sáng làm nổi bật điểm nằm trong hộp, cùng 5 kiểu hiển thị hộp không gây chớp nháy.
+
+  ![3 chế độ màu Point Cloud, 18 hình dạng điểm GPU & 5 kiểu hiển thị Cuboid](docs/images/05_pointcloud_styles.png)
 
 ---
 
@@ -69,14 +87,16 @@
 
 #### Tab Hiển thị
 1. **Cloud, Hình điểm & Kiểu Box**: Chọn cách tô màu điểm (`Màu gốc`, `Trắng`, `Theo chiều cao`), hình dạng điểm, kiểu vẽ cuboid và kéo thanh trượt **Cỡ Pt / Sáng**.
-2. **Nền đất giả, Vùng màu 360° & Nghiêng theo dốc**:
-   - Bật **Nền đất giả** để dùng chế độ **`🎨 Cam 360°`** (tự chia vùng màu mặt đất tương ứng từng camera 2D kèm nhãn tên camera 3D & vạch phân ranh), hoặc chọn màu đơn sắc, bật/tắt lưới ô (`⊞ Ô`), chỉnh mật độ ô/m, độ mờ (`Mờ`) và nâng hạ cao độ nền (`Z+`).
+2. **Nền đất giả, Vùng màu 360°, Độ sâu địa hình & Nghiêng theo dốc**:
+   - Bật **Nền đất giả** để chọn 4 chế độ màu: **`🎨 Cam 360°`** (tô màu mặt đất tương ứng từng thẻ camera 2D), **`⛰ Lồi lõm (ΔZ)`** (đo độ gồ/trũng địa hình `±0.5m` đã trừ độ dốc chung của mặt đường để nổi rõ vỉa hè, hố trũng mà không bị sọc chéo), **`◎ Cự ly (Xa)`** (thể hiện độ sâu khoảng cách `0–55m`), hoặc **`■ Đơn sắc`**; hỗ trợ bật/tắt lưới ô (`⊞ Ô`), mật độ ô/m, độ mờ (`Mờ`) và nâng hạ `Z+`.
    - Bật **Báo lún đất** để tô màu cảnh báo khi cạnh/góc hộp chìm xuống dưới mặt đường (`> 3 cm`).
    - Bật **Nghiêng theo dốc** để các thao tác `B`, `T`, `W`, `A` tự cân chỉnh độ nghiêng dọc/ngang khớp mặt đường dốc.
 3. **Khóa trục X/Y/Z**: Bật tay cầm ngoài cạnh ở góc nhìn `Top / Side / Front`:
    - Kéo theo từng trục riêng biệt, không bị lệch sang trục còn lại.
    - Giữ **`Shift`** để di chuyển tinh mịn `5×`; giữ **`Alt`** khi kéo `Z` để bỏ qua hít mặt đất tạm thời; nhấn **`Esc`** để hủy thao tác kéo.
-4. **Hướng tạo hộp mới (`Hướng:`)**: Chọn sẵn góc (`0°`, `+90°`, `-90°`, `180°`) hoặc bấm **`⌖ Lấy góc`** từ một hộp chuẩn để mọi hộp tạo mới tự xoay đúng chiều quy định.
+4. **Hướng & Tạo hộp mới (`Hướng:`)**:
+   - Chọn sẵn góc (`0°`, `+90°`, `-90°`, `180°`) hoặc bấm **`⌖ Lấy góc`** từ một hộp chuẩn để mọi hộp tạo mới tự xoay đúng chiều quy định.
+   - Tích **`Bám đất khi tạo`** (bật mặc định) để khóa bóng preview sát mặt đất ngay trước khi click (giữ **`Alt`** để đặt tự do trên cao); tùy chọn bật thêm **`Cỡ chuẩn`** (tự áp `L×W×H` theo nhãn) hoặc **`Tự Fit`** ngay khi vừa đặt hộp.
 
 #### Tab `2D` — Chiếu 3D → 2D (CVAT Online & CVAT Local)
 
@@ -92,11 +112,17 @@
     python tools/calib_server.py --data /duong/dan/thu_muc_calib --port 5055
     ```
 
-#### Tab `Log` — Ghi nhận thời gian & Thao tác làm việc
+#### Tab `Log` — Ghi nhận thời gian & Lưu xuống máy local
 
 1. **Bộ đếm thông minh (`Active / Idle / Away`)**: Tự động cộng thời gian tập trung khi bạn đang thao tác trong CVAT, tạm dừng cộng **Active** khi không có tương tác quá ngưỡng (`30s / 60s / 2m / 5m`) hoặc khi chuyển sang tab khác; hỗ trợ nút **Tạm dừng / Tiếp tục** thủ công.
-2. **Thống kê hiệu suất trực tiếp**: Theo dõi số thao tác, số box tạo/sửa/xóa (`+/✎/✕`), thời gian trung bình mỗi frame (`s/f`), tốc độ xử lý (`box/h`) và danh sách thao tác gần nhất.
-3. **Xuất dữ liệu phân tích**: Hỗ trợ tải về từ cả Tab `Log` lẫn Popup extension dưới dạng **`JSON`**, **`CSV Log`** (từng sự kiện có timestamp, frame, `clientID`, công cụ), **`CSV Phiên`** và **`CSV Frame`** (thời gian & số thao tác theo từng frame).
+2. **Thống kê hiệu suất trực tiếp & Tăng dung lượng (`unlimitedStorage`)**: Theo dõi số thao tác, số box tạo/sửa/xóa (`+/✎/✕`), thời gian trung bình mỗi frame (`s/f`), tốc độ xử lý (`box/h`); chọn mức lưu **`10k / 50k / 200k / 500k`** sự kiện ngay trong Tab `Log` hoặc Popup.
+3. **Lưu thẳng xuống ổ cứng (2 cách) & Xuất phân tích**:
+   - **Cách 1 — `📁 Thư mục local` (Không cần chạy server)**: Chọn 1 thư mục trên máy trong Tab `Log` để tự động ghi cập nhật 4 file `cvat3dpro_worklog.json`, `cvat3dpro_sessions.csv`, `cvat3dpro_frames.csv`, `cvat3dpro_events.csv` mỗi 10s.
+   - **Cách 2 — `Sync :5055` (Lưu nối đuôi không giới hạn qua Local Server)**: Chạy lệnh dưới đây trên máy rồi tích **`Sync :5055`** để ghi nối đuôi vĩnh viễn vào `events.jsonl` & các file CSV:
+     ```bash
+     python tools/calib_server.py --log-dir ./cvat3dpro_logs --port 5055
+     ```
+   - Ngoài ra luôn có 4 nút tải về nhanh: **`↓ JSON`**, **`↓ CSV Log`**, **`↓ Phiên`** và **`↓ Frame`**.
 
 ---
 
@@ -115,6 +141,7 @@
 | `Alt + C` / `Alt + V` | Sao chép / Dán kích thước `Dài×Rộng×Cao` |
 | `I` / `Shift + I` | Nhảy tới lỗi QA / CVAT Issue (`I`) · Đóng Issue hoặc tắt lỗi thủ công (`Shift + I`, giữ nguyên `Q` cho CVAT Occluded) |
 | `Shift` (lúc kéo X/Y/Z) | Dịch chuyển tinh mịn `5×` |
+| `Alt` (giữ lúc tạo hộp mới) | Tạm bỏ qua khóa bám đất để đặt hộp tự do trên cao |
 | `Double-click nút Z` | Chạm đáy hộp xuống mặt đất ngay |
 
 ---
