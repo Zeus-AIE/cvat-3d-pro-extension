@@ -592,7 +592,9 @@ runTest('cvat_bridge_preserves_16_element_cuboid_format', async () => {
   const smartSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'smart_tools.js'), 'utf8');
   assert.strictEqual(typeof M.computeTrackedBoxAlignment, 'undefined');
   assert.strictEqual(Object.prototype.hasOwnProperty.call(M.DEFAULT_SETTINGS, 'autoTrackOnFrameChange'), false);
-  assert.ok(!nudgeSrc.includes("event.code === 'KeyE'"));
+  // E is now "extend track to this frame" (the old assisted auto-track snap stays removed)
+  assert.ok(!/KeyE[\s\S]{0,200}trackSnap/.test(nudgeSrc));
+  assert.ok(/event\.code === 'KeyE'[\s\S]{0,200}extendTrackHere/.test(nudgeSrc));
   assert.ok(panelSrc.includes('Nghiêng theo dốc') && panelSrc.includes('tiltBoxToGround'));
   assert.ok(!panelSrc.includes('autoTrackOnFrameChange') && !panelSrc.includes("'◎ Bắt'"));
   assert.ok(!smartSrc.includes('trackSnapSelectedBox') && !smartSrc.includes('scheduleAutoTrackForFrame'));

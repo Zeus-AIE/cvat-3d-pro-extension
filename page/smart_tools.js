@@ -962,6 +962,88 @@
     return deleted;
   }
 
+  // ---- Extend a track to the current frame (object turned out to appear earlier / later than its first keyframe) ----
+  let lastSelectedTrack = null; // { clientID, label, jobKey }
+
+  function rememberSelectedTrack(rt) {
+    if (!rt || rt.activatedStateID === null || rt.activatedStateID === undefined) return;
+    const st = (rt.states || []).find((s) => s && s.clientID === rt.activatedStateID);
+    if (st && st.objectType === 'track') {
+      lastSelectedTrack = {
+        clientID: st.clientID,
+        label: (st.label && st.label.name) || 'Object',
+        jobKey: `${rt.job.taskId || 0}:${rt.job.id}`,
+      };
+    }
+  }
+
+  async function extendTrackHere(opts = {}) {
+    if (!activeStore) return null;
+    const rt = B.get3DRuntime(activeStore);
+    if (!rt) return null;
+    rememberSelectedTrack(rt);
+    const jobKey = `${rt.job.taskId || 0}:${rt.job.id}`;
+    const candidates = typeof B.listOutsideTracksAtFrame === 'function'
+      ? await B.listOutsideTracksAtFrame(activeStore, rt.frameNumber)
+      : [];
+    if (!candidates.length) {
+      setToast(`Không có track nào bị ẩn ở frame #${rt.frameNumber} để kéo về đây`, 'warn');
+      return null;
+    }
+    const remembered = lastSelectedTrack && lastSelectedTrack.jobKey === jobKey
+      ? candidates.find((c) => c.clientID === lastSelectedTrack.clientID)
+      : null;
+
+    let target = !opts.promptForId ? (remembered || (candidates.length === 1 ? candidates[0] : null)) : null;
+    if (!target) {
+      const list = candidates
+        .slice(0, 12)
+        .map((c) => `#${c.clientID} ${c.label}${c.first !== null ? ` (bắt đầu F${c.first})` : ''}`)
+        .join('\n');
+      const raw = await B.showDialog({
+        title: `↤ Kéo track về frame #${rt.frameNumber}`,
+        message: `Nhập ID track cần hiện ở frame này (giữ nguyên ID & kích thước, có thể Undo):\n${list}`,
+        input: { value: String((remembered || candidates[0]).clientID), placeholder: 'VD: 3' },
+        confirmText: 'Kéo về đây',
+      });
+      if (raw === null) return null;
+      const id = Number(String(raw).trim().replace(/^#/, ''));
+      target = candidates.find((c) => c.clientID === id) || null;
+      if (!target) {
+        setToast(`Track #${raw} không bị ẩn ở frame này (hoặc không tồn tại)`, 'warn');
+        return null;
+      }
+    }
+
+    const res = await B.extendTrackToFrame(activeStore, target.clientID, rt.frameNumber);
+    if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
+    if (res && res.ok) {
+      logSmartAction('tool_extend_track', {
+        clientID: res.clientID,
+        frame: res.frame,
+        fromFrame: res.fromFrame,
+        direction: res.direction,
+      }, [res.clientID]);
+      try { B.activateCuboid(activeStore, res.clientID); } catch { /* ignore */ }
+      setToast(
+        res.direction === 'back' && res.fromFrame !== null
+          ? `↤ Track #${res.clientID} (${res.label}) giờ bắt đầu từ F${res.frame} (trước là F${res.fromFrame}) — chỉnh lại vị trí box ở frame này nếu cần`
+          : `↦ Track #${res.clientID} (${res.label}) đã hiện lại ở F${res.frame}`,
+        'ok',
+        5000,
+      );
+    } else {
+      const reason = res && res.reason;
+      const msg = {
+        locked: `Track #${target.clientID} đang bị khóa (Lock)`,
+        not_track: `#${target.clientID} là Shape 1 frame, không phải Track`,
+        already_visible: `Track #${target.clientID} đã hiện ở frame này`,
+      }[reason] || `Không kéo được track #${target.clientID}`;
+      setToast(msg, 'warn');
+    }
+    return res;
+  }
+
   function seedKnownCuboids(store) {
     const rt = store ? B.get3DRuntime(store) : null;
     if (!rt) return;
@@ -978,6 +1060,7 @@
   function handleStoreChangeForAutoOrient(store) {
     const rt = store ? B.get3DRuntime(store) : null;
     if (!rt) return;
+    rememberSelectedTrack(rt);
     const jobKey = `${rt.job.taskId || 0}:${rt.job.id}`;
     if (jobKey !== trackedJobKey || rt.frameNumber !== trackedFrameNum) {
       if (jobKey !== trackedJobKey) {
@@ -1479,6 +1562,7 @@
     copyDimensions,
     pasteDimensions,
     syncTrackDimensions,
+    extendTrackHere,
     scanCurrentFrameIssues,
     getQAIssueSummary,
     jumpNextQAIssue,

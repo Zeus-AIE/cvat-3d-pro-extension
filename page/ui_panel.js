@@ -1759,6 +1759,12 @@
         'Đồng bộ L×W×H cho toàn bộ keyframe cùng Tracking ID (Phím S · Shift+Click / Shift+S: nhập ID hoặc ID L W H)',
         (e) => smart && smart.syncTrackDimensions({ promptForId: Boolean(e.shiftKey) }),
       ),
+      mkBtn(
+        '↤ Nối',
+        'E',
+        'Kéo track đã chọn về frame hiện tại khi vật thể xuất hiện sớm hơn (hoặc muộn hơn) keyframe đầu — giữ nguyên ID & kích thước, Undo được (Phím E · Shift+E: chọn ID track)',
+        (e) => smart && smart.extendTrackHere({ promptForId: Boolean(e.shiftKey) }),
+      ),
       qaBtn,
       mkBtn(
         `✕ >${warnLimit}m`,

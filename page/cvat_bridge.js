@@ -957,6 +957,77 @@
   }
 
   /**
+   * Make an existing TRACK visible on `targetFrame` (e.g. extend it back to frame 24 when it was started at 26,
+   * or forward past its last keyframe). Uses CVAT's own ObjectState API, so the track keeps its ID, the change is
+   * one Undo step and nothing is saved to the server until the user presses Save.
+   * At a frame before the first keyframe cvat-core returns the track as `outside` with the first keyframe's
+   * pose; turning `outside` off there creates a keyframe with that pose (CVAT interpolates the frames between).
+   */
+  async function extendTrackToFrame(store, clientID, targetFrame = null) {
+    const rt = get3DRuntime(store);
+    if (!rt || !rt.job || !rt.job.annotations || typeof rt.job.annotations.get !== 'function') {
+      return { ok: false, reason: 'no_job', clientID };
+    }
+    const frame = Number.isInteger(targetFrame) ? targetFrame : rt.frameNumber;
+    let st = null;
+    try {
+      const all = await rt.job.annotations.get(frame, true, []);
+      st = all.find((s) => s && s.clientID === clientID) || null;
+    } catch {
+      st = null;
+    }
+    if (!st) return { ok: false, reason: 'not_found', clientID, frame };
+    if (st.objectType !== 'track') return { ok: false, reason: 'not_track', clientID, frame };
+    if (st.lock) return { ok: false, reason: 'locked', clientID, frame };
+    if (!st.outside) return { ok: false, reason: 'already_visible', clientID, frame };
+
+    const kf = st.keyframes || {};
+    const direction = Number.isInteger(kf.first) && frame < kf.first ? 'back' : 'forward';
+    st.outside = false;
+    if ('keyframe' in st) st.keyframe = true;
+    await st.save();
+
+    try {
+      const refreshedStates = await rt.job.annotations.get(rt.frameNumber, false, []);
+      const history = rt.job.actions ? await rt.job.actions.get() : null;
+      store.dispatch({
+        type: 'FETCH_ANNOTATIONS_SUCCESS',
+        payload: { states: refreshedStates, intervals: [], history },
+      });
+    } catch {
+      // ignore refresh error
+    }
+    return {
+      ok: true,
+      clientID,
+      frame,
+      direction,
+      fromFrame: Number.isInteger(kf.first) ? kf.first : null,
+      label: (st.label && st.label.name) || 'Object',
+    };
+  }
+
+  /** Tracks that exist in the job but are hidden (`outside`) on `frame` — candidates to extend to this frame. */
+  async function listOutsideTracksAtFrame(store, frame = null) {
+    const rt = get3DRuntime(store);
+    if (!rt || !rt.job || !rt.job.annotations || typeof rt.job.annotations.get !== 'function') return [];
+    const f = Number.isInteger(frame) ? frame : rt.frameNumber;
+    try {
+      const all = await rt.job.annotations.get(f, true, []);
+      return all
+        .filter((s) => s && s.objectType === 'track' && s.outside && s.shapeType === 'cuboid')
+        .map((s) => ({
+          clientID: s.clientID,
+          label: (s.label && s.label.name) || 'Object',
+          first: s.keyframes && Number.isInteger(s.keyframes.first) ? s.keyframes.first : null,
+          last: s.keyframes && Number.isInteger(s.keyframes.last) ? s.keyframes.last : null,
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
    * Non-blocking in-page dialog replacing window.confirm / prompt / alert (those freeze the whole CVAT tab).
    * Resolves: confirm → true/false, prompt (opts.input) → string | null, alert (opts.alertOnly) → true.
    * Keystrokes inside never reach CVAT / 3D Pro shortcuts.
@@ -1083,5 +1154,7 @@
     resolveCvatIssue,
     deleteCuboidsByClientIDs,
     syncTrackDimensionsById,
+    extendTrackToFrame,
+    listOutsideTracksAtFrame,
   };
 })();

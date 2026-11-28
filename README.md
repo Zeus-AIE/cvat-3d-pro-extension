@@ -82,6 +82,7 @@
 | **`↻ 180°`** | `R` | Lật ngược đầu hộp `180°` (`Shift+R`: `+90°`, `Alt+R`: `-90°`) |
 | **`◫ Prior`** | `W` / `Shift+W` | Áp kích thước chuẩn theo nhãn (`Car`, `Bus`, `Truck`, `Pedestrian`...) |
 | **`⇄ Track`** | `S` / `Shift+S` | Đồng bộ kích thước `Dài×Rộng×Cao` cho toàn bộ keyframe cùng Tracking ID |
+| **`↤ Nối`** | `E` / `Shift+E` | Kéo track về frame hiện tại khi vật thể xuất hiện **sớm hơn** keyframe đầu (VD: track tạo ở frame 26 nhưng frame 24 đã thấy xe): chọn track ở frame 26 → lùi về frame 24 → bấm `E`. Giữ nguyên ID, kích thước & hướng, Undo được (`Shift+E`: chọn ID track) |
 | **`✓ QA`** | `I` / `Shift+I` | Nhảy tới Issue / hộp nghi lỗi (`I`); đóng CVAT Issue hoặc tắt lỗi thủ công (`Shift+I`; `Alt+Click` để khôi phục) |
 | **`✕ >50m`** | — | Xóa hàng loạt các hộp nằm ngoài bán kính cảnh báo (có xác nhận) |
 
@@ -140,6 +141,7 @@
 | `R` / `Shift + R` / `Alt + R` | Xoay hướng hộp `180°` / `+90°` / `-90°` |
 | `W` / `Shift + W` | Áp kích thước chuẩn theo nhãn / cả frame |
 | `S` / `Shift + S` | Đồng bộ kích thước Track / nhập ID & kích thước |
+| `E` / `Shift + E` | Kéo track đã chọn về frame hiện tại (nối track sớm/muộn hơn) / chọn ID track |
 | `Alt + C` / `Alt + V` | Sao chép / Dán kích thước `Dài×Rộng×Cao` |
 | `I` / `Shift + I` | Nhảy tới lỗi QA / CVAT Issue (`I`) · Đóng Issue hoặc tắt lỗi thủ công (`Shift + I`, giữ nguyên `Q` cho CVAT Occluded) |
 | `Shift` (lúc kéo X/Y/Z) | Dịch chuyển tinh mịn `5×` |

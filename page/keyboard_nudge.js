@@ -224,6 +224,13 @@
       return;
     }
 
+    if (event.code === 'KeyE' && !event.altKey && smart && typeof smart.extendTrackHere === 'function') {
+      event.preventDefault();
+      event.stopPropagation();
+      await smart.extendTrackHere({ promptForId: Boolean(event.shiftKey) });
+      return;
+    }
+
     if (event.code === 'KeyS' && !event.altKey && smart) {
       event.preventDefault();
       event.stopPropagation();
