@@ -773,6 +773,9 @@
     const rt = B.get3DRuntime(activeStore);
     if (!rt) return;
 
+    if (window.__CVAT3DPRO_PROJ2D__ && typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') {
+      window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
+    }
     if (window.__CVAT3DPRO_POINTFX__) {
       window.__CVAT3DPRO_POINTFX__.syncPointCloudFX(activeStore, false);
     }
@@ -940,9 +943,6 @@
     if (!nextFront && hudCanvasFront) {
       hudCanvasFront.remove();
       hudCanvasFront = null;
-    }
-    if (window.__CVAT3DPRO_PROJ2D__ && typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') {
-      window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore);
     }
   }
 

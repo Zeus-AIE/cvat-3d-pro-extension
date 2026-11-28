@@ -6298,6 +6298,298 @@ runTest('ground_locked_spawn_preview_ray_intersection_and_one_undo_commit', () =
   assert.ok(fillTexts.some((t) => t.includes('Sát đất')), 'Expected Sát đất status pill rendered at liftM=0');
 });
 
+runTest('camera_orientation_update_syncs_2d_cuboid_matching_highlight_promotion_and_hittest', () => {
+  const makeEl = (tag = 'div', cls = '') => {
+    const listeners = {};
+    const classSet = new Set(String(cls || '').split(/\s+/).filter(Boolean));
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      get className() { return Array.from(classSet).join(' '); },
+      set className(v) {
+        classSet.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+      },
+      textContent: '',
+      children: [],
+      parentElement: null,
+      offsetParent: null,
+      offsetLeft: 0,
+      offsetTop: 0,
+      offsetWidth: 400,
+      offsetHeight: 225,
+      width: String(tag).toLowerCase() === 'canvas' ? 1600 : 0,
+      height: String(tag).toLowerCase() === 'canvas' ? 900 : 0,
+      dataset: {},
+      style: {
+        setProperty(k, v) { this[k] = v; },
+        removeProperty(k) { delete this[k]; },
+      },
+      _attrs: {},
+      _ctxCalls: [],
+      _rect: { left: 0, top: 0, width: 400, height: 225 },
+      setAttribute(k, v) { this._attrs[k] = String(v); },
+      getAttribute(k) { return k in this._attrs ? this._attrs[k] : null; },
+      removeAttribute(k) { delete this._attrs[k]; },
+      classList: {
+        add(...cs) { cs.forEach((c) => classSet.add(c)); },
+        remove(...cs) { cs.forEach((c) => classSet.delete(c)); },
+        contains(c) { return classSet.has(c); },
+        toggle(c, f) {
+          if (f === undefined) {
+            if (classSet.has(c)) { classSet.delete(c); return false; }
+            classSet.add(c); return true;
+          }
+          if (f) classSet.add(c); else classSet.delete(c);
+          return Boolean(f);
+        },
+      },
+      appendChild(c) { c.parentElement = this; this.children.push(c); return c; },
+      append(...cs) { cs.forEach((c) => this.appendChild(c)); },
+      remove() {
+        if (this.parentElement) {
+          this.parentElement.children = this.parentElement.children.filter((x) => x !== this);
+          this.parentElement = null;
+        }
+      },
+      contains(target) {
+        if (this === target) return true;
+        return this.children.some((c) => c === target || (c.contains && c.contains(target)));
+      },
+      closest(sel) {
+        const parts = sel.split(',').map((s) => s.trim().replace(/^\./, ''));
+        let cur = this;
+        while (cur) {
+          if (parts.some((p) => cur.classList.contains(p))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      matches(sel) {
+        return sel.split(',').map((s) => s.trim().replace(/^:scope\s*>\s*/i, '')).some((part) => {
+          const clsMatches = [...part.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((m) => m[1]);
+          const notClss = [...part.matchAll(/:not\(\.([a-zA-Z0-9_-]+)\)/g)].map((m) => m[1]);
+          let ok = true;
+          if (/^canvas\b/i.test(part) && this.tagName !== 'CANVAS') ok = false;
+          if (/^img\b/i.test(part) && this.tagName !== 'IMG') ok = false;
+          if (/^\[title\]$/.test(part) && !('title' in this._attrs)) ok = false;
+          clsMatches.forEach((c) => {
+            if (!part.includes(`:not(.${c})`) && !this.classList.contains(c)) ok = false;
+          });
+          notClss.forEach((c) => { if (this.classList.contains(c)) ok = false; });
+          return ok;
+        });
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children) {
+            if (ch.matches && ch.matches(sel)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      addEventListener(t, fn) { if (!listeners[t]) listeners[t] = []; listeners[t].push(fn); },
+      removeEventListener() {},
+      dispatch(t, ev = {}) { (listeners[t] || []).forEach((fn) => fn(ev)); },
+      getBoundingClientRect() { return this._rect; },
+      getContext() {
+        const calls = el._ctxCalls;
+        return {
+          clearRect() { calls.length = 0; },
+          save() {},
+          restore() {},
+          beginPath() {},
+          closePath() {},
+          moveTo() {},
+          lineTo() {},
+          stroke() { calls.push(['stroke', this.strokeStyle]); },
+          fill() {},
+          setLineDash() {},
+          strokeRect(...a) { calls.push(['strokeRect', ...a]); },
+          fillRect() {},
+          fillText(...a) { calls.push(['fillText', ...a]); },
+          measureText(t) { return { width: String(t || '').length * 7 }; },
+        };
+      },
+    };
+    return el;
+  };
+
+  // Build 2 cards whose visible headers are truncated ("CAM_FRONT...") while full names live in title attr & React fiber
+  const rawCamNames = ['CAM_BACK.jpg', 'CAM_FRONT.jpg'];
+  const makeFiberCard = (initialIdx, truncLabel, rectTop) => {
+    let curIdx = initialIdx;
+    const card = makeEl('div', 'cvat-context-image-wrapper');
+    card._rect = { left: 0, top: rectTop, width: 400, height: 225 };
+    const hdr = makeEl('div', 'cvat-context-image-header');
+    const titleSpan = makeEl('span', 'ant-typography');
+    titleSpan.textContent = truncLabel;
+    titleSpan.setAttribute('title', rawCamNames[curIdx]);
+    hdr.appendChild(titleSpan);
+    const canvas = makeEl('canvas');
+    canvas._rect = { left: 0, top: rectTop, width: 400, height: 225 };
+    card.append(hdr, canvas);
+
+    const imgsState = {
+      [rawCamNames[0]]: { width: 1600, height: 900 },
+      [rawCamNames[1]]: { width: 1600, height: 900 },
+    };
+    const offsetHook = {
+      get memoizedState() { return curIdx; },
+      next: { memoizedState: imgsState, next: null },
+      queue: {
+        dispatch(nextIdx) {
+          curIdx = nextIdx;
+          const nm = rawCamNames[curIdx];
+          titleSpan.textContent = nm.startsWith('CAM_FRONT') ? 'CAM_FRONT...' : 'CAM_BACK...';
+          titleSpan.setAttribute('title', nm);
+        },
+      },
+    };
+    card.__reactFiber$test = { memoizedState: offsetHook, return: null };
+    return { card, hdr, titleSpan, canvas, getIdx: () => curIdx };
+  };
+
+  const body = makeEl('div');
+  const rglTop = makeEl('div', 'react-grid-item');
+  const rglBot = makeEl('div', 'react-grid-item');
+  // Top slot initially holds CAM_BACK (idx 0), bottom holds CAM_FRONT (idx 1)
+  const topSlot = makeFiberCard(0, 'CAM_BACK...', 0);
+  const botSlot = makeFiberCard(1, 'CAM_FRONT...', 240);
+  rglTop.appendChild(topSlot.card);
+  rglBot.appendChild(botSlot.card);
+  body.append(rglTop, rglBot);
+
+  // Car #77 sits at front of ego in generic_x: (+15, 0, -0.8) -> visible in cam_front, NOT in cam_back
+  let activeID = 77;
+  let activatedByClick = [];
+  const cuboid = { clientID: 77, label: 'Car', color: '#38bdf8', points: [15, 0, -0.8, 0, 0, 0, 4.4, 1.9, 1.5], occluded: false };
+  let curSettings = M.sanitizeSettings({
+    auto360Fallback: true,
+    auto360RigPreset: 'generic_x',
+    highlightActiveCameraCard: true,
+    autoFocusActiveCamera: true,
+    showGroundPlane: true,
+    groundColorMode: 'cam360',
+  });
+
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: () => 1,
+    document: {
+      body,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createElement: (t) => { const e = makeEl(t); e.offsetParent = body; return e; },
+      querySelectorAll: (s) => body.querySelectorAll(s),
+    },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'cvat3dpro_calib_store',
+      CALIB_URL_DEFAULT: 'http://127.0.0.1:5055',
+      SETTINGS_EVENT: 'cvat:3d-appearance-settings',
+      storageGet: async () => ({}),
+      storageSet: async () => true,
+      fetchLocalHttp: async () => ({ ok: false, status: 0 }),
+      get3DRuntime: () => ({ frameFilename: '000001.pcd', relatedFiles: 2, activatedStateID: activeID, canvasInstance: {} }),
+      getSettings: () => curSettings,
+      updateSettings: (patch) => {
+        curSettings = M.sanitizeSettings({ ...curSettings, ...patch });
+        sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+      },
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [{ ...cuboid, isActive: cuboid.clientID === activeID, isLive: false }],
+      activateCuboid: (_store, id) => { activatedByClick.push(id); },
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), sb);
+  sb.__CVAT3DPRO_PROJ2D__.startProjection2D({});
+
+  // Pass 1: truncated headers + React state must promote cam_front to top slot and glow it
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.strictEqual(topSlot.titleSpan.getAttribute('title'), 'CAM_FRONT.jpg', 'Initially cam_front promotes to top slot');
+  assert.ok(topSlot.card.classList.contains('cvat3dpro-cam-primary'), 'Top card (cam_front) glows primary');
+  assert.ok(!botSlot.card.classList.contains('cvat3dpro-cam-hit'), 'Bottom card (cam_back) has no hit highlight');
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.getCameraGroundZones().activeCamKey, 'cam_front');
+
+  // Verify 2D click on projected center in topSlot (cam_front) hits cuboid #77, while bottomSlot (cam_back) does not
+  topSlot.canvas.dispatch('click', { clientX: 200, clientY: 123 });
+  botSlot.canvas.dispatch('click', { clientX: 200, clientY: 363 });
+  assert.deepStrictEqual(activatedByClick, [77], '2D hit-test must catch cuboid in cam_front before orientation change');
+
+  // Pass 2: Rotate cam_front away (+180°) and rotate cam_back toward front (+180°) so ONLY cam_back sees (+15, 0, -0.8)
+  activatedByClick = [];
+  curSettings = M.sanitizeSettings({
+    ...curSettings,
+    auto360CamOffsets: {
+      cam_front: { yaw: 180 },
+      cam_back: { yaw: 180 },
+    },
+  });
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+
+  assert.strictEqual(topSlot.titleSpan.getAttribute('title'), 'CAM_BACK.jpg', 'Re-oriented cam_back must immediately replace stale cam_front suggestion at top');
+  assert.strictEqual(botSlot.titleSpan.getAttribute('title'), 'CAM_FRONT.jpg');
+  assert.ok(topSlot.card.classList.contains('cvat3dpro-cam-primary'), 'Newly promoted cam_back card must glow primary');
+  assert.ok(!botSlot.card.classList.contains('cvat3dpro-cam-hit'), 'Rotated-away cam_front must clear old highlight badge');
+  assert.strictEqual(sb.__CVAT3DPRO_PROJ2D__.getCameraGroundZones().activeCamKey, 'cam_back', '3D ground zone activeCamKey must update immediately');
+
+  // Verify 2D click hit-testing follows new camera orientations: clicking rotated-away botSlot does nothing; clicking topSlot (cam_back) catches #77
+  botSlot.canvas.dispatch('click', { clientX: 200, clientY: 363 });
+  assert.deepStrictEqual(activatedByClick, [], 'Old camera orientation must NOT retain stale 2D cuboid hitboxes');
+  topSlot.canvas.dispatch('click', { clientX: 200, clientY: 123 });
+  assert.deepStrictEqual(activatedByClick, [77], 'Updated cam_back 2D overlay must catch cuboid #77 after orientation change');
+
+  // Pass 3: Reset per-camera offsets and rotate global auto360YawOffsetDeg=180 -> cam_back still looks forward & stays primary
+  curSettings = M.sanitizeSettings({
+    ...curSettings,
+    auto360CamOffsets: {},
+    auto360YawOffsetDeg: 180,
+  });
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.strictEqual(topSlot.titleSpan.getAttribute('title'), 'CAM_BACK.jpg');
+  assert.ok(topSlot.card.classList.contains('cvat3dpro-cam-primary'));
+
+  // Pass 4: Truncated header ("CAM_BACK_R...") without title attribute resolves full key from React fiber state
+  topSlot.titleSpan.removeAttribute('title');
+  topSlot.titleSpan.textContent = 'CAM_BACK_R...';
+  topSlot.card.__reactFiber$test = {
+    memoizedState: {
+      memoizedState: 0,
+      next: {
+        memoizedState: {
+          'n008__CAM_BACK_RIGHT__01.jpg': { width: 1600, height: 900 },
+          'n008__CAM_FRONT_LEFT__01.jpg': { width: 1600, height: 900 },
+        },
+        next: null,
+      },
+      queue: { dispatch() {} },
+    },
+    return: null,
+  };
+  sb.__CVAT3DPRO_PROJ2D__.syncIfDirty({});
+  assert.strictEqual(topSlot.card.dataset.cvat3dproCamKey, 'cam_back_right', 'Truncated header without title must resolve full React fiber camera key');
+
+  // Verify overlay3d_hud.js syncs PROJ2D before syncing 3D ground shader so 3D zones never lag 1 frame
+  const hudSrcNow = fs.readFileSync(path.join(EXT_DIR, 'page', 'overlay3d_hud.js'), 'utf8');
+  const syncIdx = hudSrcNow.indexOf('window.__CVAT3DPRO_PROJ2D__.syncIfDirty(activeStore)');
+  const fxIdx = hudSrcNow.indexOf('window.__CVAT3DPRO_POINTFX__.syncPointCloudFX(activeStore');
+  assert.ok(syncIdx > 0 && fxIdx > syncIdx, 'overlay3d_hud.js must sync PROJ2D camera zones before POINTFX updates 3D ground shader');
+});
+
 await Promise.all(pendingTests);
 const passed = results.filter((r) => r.passed).length;
 const failed = results.filter((r) => !r.passed);
