@@ -176,6 +176,38 @@ runTest('pedestrian_on_raised_sidewalk_snaps_to_local_lidar_ground', () => {
   assert.ok(Math.abs((carSnap.points[2] - 0.75) - (-1.8)) < 0.08, 'car stays on the road surface');
 });
 
+runTest('host_painted_cards_still_draw_live_dragged_or_new_box_realtime', () => {
+  const cam = M.buildAuto360CameraCalib(1600, 900, 0, 90, 0, {});
+  const mkCtx = () => {
+    const calls = [];
+    return {
+      calls,
+      save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, fill() {}, setLineDash() {},
+      stroke() { calls.push('stroke'); }, strokeRect() { calls.push('rect'); }, fillRect() {},
+      fillText(t) { calls.push(`text:${t}`); }, measureText: (t) => ({ width: String(t).length * 6 }),
+    };
+  };
+  const saved = { clientID: 3, label: 'Car', color: '#3b82f6', points: [15, 0, -0.9, 0, 0, 0, 4.4, 1.8, 1.5], isActive: false, isLive: false };
+  const dragged = { ...saved, clientID: 4, points: [12, 2, -0.9, 0, 0, 0, 4.4, 1.8, 1.5], isActive: true, isLive: true };
+  const drawingNew = { clientID: null, label: 'New 3D', points: [20, -3, -0.9, 0, 0, 0, 4, 1.8, 1.5], isActive: true, isLive: true };
+
+  const c1 = mkCtx();
+  const hits = M.drawProjectedCuboidsOnCanvas(c1, 1600, 900, cam, [saved], '3d+2d', false, { hostOverlay: true });
+  assert.strictEqual(hits.length, 1);
+  assert.strictEqual(c1.calls.length, 0, 'saved boxes are left to the host painter');
+
+  const c2 = mkCtx();
+  M.drawProjectedCuboidsOnCanvas(c2, 1600, 900, cam, [saved, dragged, drawingNew], '3d+2d', false, { hostOverlay: true });
+  assert.ok(c2.calls.filter((c) => c === 'stroke').length >= 4, 'dragged + newly drawn boxes are painted in realtime');
+  assert.ok(c2.calls.some((c) => c.startsWith('text:Car #4')), 'live box label shown');
+  assert.ok(c2.calls.some((c) => c.startsWith('text:New 3D')), 'box being created is projected live');
+  assert.ok(!c2.calls.some((c) => c.startsWith('text:Car #3')), 'saved box still not duplicated');
+
+  // Bridge marks a box "live" while its 3D mesh is ahead of the saved state (drag / rotate / resize)
+  const bridgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'cvat_bridge.js'), 'utf8');
+  assert.ok(bridgeSrc.includes('isLive: movedLive,'));
+});
+
 runTest('calib_server_python_accepts_lidar_to_cam_and_width_height', () => {
   const py = process.platform === 'win32' ? 'python' : 'python3';
   let out = '';

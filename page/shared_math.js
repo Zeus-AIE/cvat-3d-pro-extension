@@ -2882,7 +2882,9 @@
     const lwBase = (compact ? 1.5 : 2.0) * uiScale;
     const fontScale = Math.min(2.6, uiScale);
 
-    // Host (custom CVAT builds) already paints the cuboids on this image: keep only hit boxes + hover ring
+    // Host (custom CVAT builds) already paints the saved cuboids on this image: keep only hit boxes + hover ring
+    // for those. The box being dragged / drawn right now (isLive) is still painted in full every frame, because the
+    // host only repaints from saved annotation states and would lag behind the mouse while aligning a box.
     const hostOverlay = Boolean(options.hostOverlay);
 
     ctx.save();
@@ -2892,7 +2894,7 @@
       const isHovered = hoveredClientID !== null && item.clientID !== null && item.clientID === hoveredClientID;
       const highlight = item.isActive || item.isLive || isHovered;
 
-      if (hostOverlay) {
+      if (hostOverlay && !item.isLive) {
         if (isHovered) {
           ctx.save();
           ctx.strokeStyle = '#22d3ee';

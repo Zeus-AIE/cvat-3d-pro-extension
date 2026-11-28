@@ -421,6 +421,8 @@
     for (const st of rt.states) {
       if (!st || st.shapeType !== 'cuboid' || st.hidden || st.outside) continue;
       let pts = st.points || [];
+      const savedPts = pts;
+      let movedLive = false;
       const rec = st.clientID !== null && st.clientID !== undefined ? drawn[String(st.clientID)] || drawn[st.clientID] : null;
       const perspMesh = rec && rec.cuboid && rec.cuboid.perspective;
       if (perspMesh && perspMesh.position && perspMesh.rotation && perspMesh.scale) {
@@ -436,6 +438,16 @@
           Math.abs(perspMesh.scale.z) || (pts[8] || 1),
           ...(pts.slice(9) || []),
         ];
+        // The 3D mesh is ahead of the saved state while the user drags / rotates / resizes it: mark it "live"
+        // so the 2D overlay paints it every frame even where the host's own 2D layer only shows saved states.
+        if (savedPts && savedPts.length >= 9) {
+          for (let k = 0; k < 9; k++) {
+            if (Math.abs((Number(pts[k]) || 0) - (Number(savedPts[k]) || 0)) > 1e-3) {
+              movedLive = true;
+              break;
+            }
+          }
+        }
       }
       if (pts.length < 9) continue;
       out.push({
@@ -446,7 +458,7 @@
         points: pts,
         occluded: Boolean(st.occluded),
         isActive: st.clientID !== null && st.clientID === rt.activatedStateID,
-        isLive: false,
+        isLive: movedLive,
         stateRef: st,
       });
     }
