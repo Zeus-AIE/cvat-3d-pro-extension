@@ -206,6 +206,51 @@ runTest('host_painted_cards_still_draw_live_dragged_or_new_box_realtime', () => 
   // Bridge marks a box "live" while its 3D mesh is ahead of the saved state (drag / rotate / resize)
   const bridgeSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'cvat_bridge.js'), 'utf8');
   assert.ok(bridgeSrc.includes('isLive: movedLive,'));
+
+  // Esc while drawing: the draft box must not linger on the 2D images
+  const projSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8');
+  assert.ok(/livePreviewState\.mode === 'draw' && !isCanvasDrawing\(store, canvasInstance\)/.test(projSrc));
+  const smartSrc = fs.readFileSync(path.join(EXT_DIR, 'page', 'smart_tools.js'), 'utf8');
+  assert.ok(/drawAssistState = null;\s*clearDispatchedDrawPreview\(\);/.test(smartSrc), 'leaving draw mode clears the dispatched draft');
+});
+
+runTest('cancelled_draw_draft_is_dropped_from_2d_overlay', async () => {
+  // Projection module in a tiny sandbox: draft preview event, then CVAT leaves draw mode (Esc)
+  const listeners = {};
+  let canvasMode = 'draw';
+  const sb = {
+    window: null,
+    localStorage: { getItem: () => '3d+2d', setItem: () => {} },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    dispatchEvent: () => {},
+    addEventListener: (t, fn) => { listeners[t] = fn; },
+    removeEventListener: () => {},
+    requestAnimationFrame: () => 1,
+    document: { body: {}, addEventListener: () => {}, removeEventListener: () => {}, createElement: () => ({}), querySelector: () => null, querySelectorAll: () => [] },
+    __CVAT3DPRO_MATH__: M,
+    __CVAT3DPRO_BRIDGE__: {
+      CALIB_MEM_KEY: 'k', CALIB_URL_DEFAULT: 'http://127.0.0.1:5055', SETTINGS_EVENT: 's',
+      storageGet: async () => ({}), storageSet: async () => true, fetchLocalHttp: async () => ({ ok: false, status: 0 }),
+      get3DRuntime: () => ({ frameFilename: 'a.pcd', relatedFiles: 0, activatedStateID: null, canvasInstance: { mode: () => canvasMode } }),
+      getSettings: () => M.sanitizeSettings({}),
+      detectHostAppearanceFeatures: () => ({ hasSelectedOnly: false, hasDistance: false }),
+      getHostSelectedOnlyChecked: () => false,
+      getCuboidsWithLiveTransforms: () => [],
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, 'page', 'projection2d_overlay.js'), 'utf8'), sb);
+  const P = sb.__CVAT3DPRO_PROJ2D__;
+  P.startProjection2D({});
+  listeners['cvat:3d-live-preview']({ detail: { mode: 'draw', points: [10, 0, -1, 0, 0, 0, 4, 2, 1.5] } });
+  const sigDrawing = P.syncIfDirty({}) !== undefined;
+  assert.ok(sigDrawing);
+  // While drawing, a sync signature includes the draft; after Esc the draft disappears from the signature
+  const before = P.getLiveDraftCount();
+  canvasMode = 'idle';
+  const after = P.getLiveDraftCount();
+  assert.strictEqual(before, 1, 'draft box present while CVAT is in draw mode');
+  assert.strictEqual(after, 0, 'draft box dropped once CVAT left draw mode (Esc)');
 });
 
 runTest('calib_server_python_accepts_lidar_to_cam_and_width_height', () => {

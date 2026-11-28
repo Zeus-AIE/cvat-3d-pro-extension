@@ -878,9 +878,32 @@
     return info ? info.camKeys : null;
   }
 
+  // True only while CVAT is really in "draw cuboid" mode (Esc / finishing the box leaves it).
+  function isCanvasDrawing(store, canvasInstance) {
+    try {
+      if (canvasInstance && typeof canvasInstance.mode === 'function') {
+        return String(canvasInstance.mode()).toLowerCase() === 'draw';
+      }
+      const st = store && typeof store.getState === 'function' ? store.getState() : null;
+      const ctrl = st && st.annotation && st.annotation.canvas && st.annotation.canvas.activeControl;
+      return typeof ctrl === 'string' ? ctrl.toLowerCase().startsWith('draw') : true;
+    } catch {
+      return true;
+    }
+  }
+
   function getCuboidsWithLivePreview(store, canvasInstance) {
     const cuboids = B.getCuboidsWithLiveTransforms(store, canvasInstance);
     if (!livePreviewState || !Array.isArray(livePreviewState.points) || livePreviewState.points.length < 9) {
+      return cuboids;
+    }
+    // Draft box of a cancelled draw (Esc) or a stale edit preview must not linger on the 2D images
+    if (livePreviewState.mode === 'draw' && !isCanvasDrawing(store, canvasInstance)) {
+      livePreviewState = null;
+      return cuboids;
+    }
+    if (livePreviewState.mode === 'edit' && Date.now() - (livePreviewState.tsMs || 0) > 2500) {
+      livePreviewState = null;
       return cuboids;
     }
     if (livePreviewState.mode === 'edit' && livePreviewState.clientID !== null && livePreviewState.clientID !== undefined) {
@@ -1725,7 +1748,7 @@
   function onLivePreviewEvent(ev) {
     const d = ev && ev.detail;
     if (d && (d.mode === 'edit' || d.mode === 'draw') && Array.isArray(d.points) && d.points.length >= 9) {
-      livePreviewState = d;
+      livePreviewState = { ...d, tsMs: Date.now() };
     } else {
       livePreviewState = null;
     }
@@ -1794,6 +1817,13 @@
     renderAllNow,
     syncIfDirty,
     getCalibSource: () => activeCalibSource,
+    // Number of draft / live boxes the overlay would paint right now (diagnostics & tests)
+    getLiveDraftCount: () => {
+      if (!currentStore) return 0;
+      const rt = B.get3DRuntime(currentStore);
+      if (!rt) return 0;
+      return getCuboidsWithLivePreview(currentStore, rt.canvasInstance).filter((c) => c && c.isLive).length;
+    },
     isUsingHostCalib: () => usingHostCalib && activeCalibSource === 'exact',
     getActiveCameraKeys: () => [...activeCamKeysSnapshot],
     getCameraGroundZones: () => latestCameraZones,

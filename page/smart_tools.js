@@ -1306,6 +1306,19 @@
     };
   }
 
+  // Tell the 2D overlay the draft box is gone (draw cancelled with Esc, or the box was created)
+  let drawPreviewDispatched = false;
+  function clearDispatchedDrawPreview() {
+    if (!drawPreviewDispatched) return;
+    drawPreviewDispatched = false;
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+    try {
+      window.dispatchEvent(new CustomEvent('cvat:3d-live-preview', { detail: { mode: 'none' } }));
+    } catch {
+      // ignore in mock contexts
+    }
+  }
+
   function syncDrawPreviewToGround(store, pointerOverride = null) {
     const useStore = store || activeStore;
     const rt = useStore ? B.get3DRuntime(useStore) : null;
@@ -1317,6 +1330,7 @@
     const m = bag && bag.cube && bag.cube.perspective;
     if (!m || !m.parent || m.visible === false || !m.position || !m.scale) {
       drawAssistState = null;
+      clearDispatchedDrawPreview();
       return null;
     }
 
@@ -1454,6 +1468,7 @@
         window.dispatchEvent(new CustomEvent('cvat:3d-live-preview', {
           detail: { mode: 'draw', points: previewPts },
         }));
+        drawPreviewDispatched = true;
       } catch {
         // ignore in mock contexts
       }
