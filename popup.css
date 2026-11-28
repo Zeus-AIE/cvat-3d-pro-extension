@@ -379,3 +379,65 @@ input[type="text"]:focus {
   background: rgba(239, 68, 68, 0.28);
   color: #fff;
 }
+
+.tab-status {
+  font-size: 11px;
+  color: #e2e8f0;
+  line-height: 1.45;
+}
+
+.tab-status .muted {
+  color: #94a3b8;
+}
+
+.domain-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.domain-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.domain-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.domain-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: #cbd5e1;
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  padding: 1px 4px 1px 8px;
+}
+
+.domain-chip button {
+  border: 0;
+  background: transparent;
+  color: #fca5a5;
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.confirm-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: #fca5a5;
+}

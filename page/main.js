@@ -10,8 +10,6 @@
   if (!B || !B.isCvatPage()) {
     return;
   }
-  const isProj2DEnabled = () => true;
-
   let extEnabled = true;
   let forceLocal = false;
   let activeJobKey = null;
@@ -47,10 +45,7 @@
     if (window.__CVAT3DPRO_UI__) window.__CVAT3DPRO_UI__.startUIPanel(store);
     if (window.__CVAT3DPRO_HUD__) window.__CVAT3DPRO_HUD__.startOverlay3DHud(store);
     if (window.__CVAT3DPRO_GIZMO__) window.__CVAT3DPRO_GIZMO__.startOrthoGizmo(store);
-    if (window.__CVAT3DPRO_PROJ2D__) {
-      if (isProj2DEnabled()) window.__CVAT3DPRO_PROJ2D__.startProjection2D(store);
-      else window.__CVAT3DPRO_PROJ2D__.stopProjection2D();
-    }
+    if (window.__CVAT3DPRO_PROJ2D__) window.__CVAT3DPRO_PROJ2D__.startProjection2D(store);
     if (window.__CVAT3DPRO_NUDGE__) window.__CVAT3DPRO_NUDGE__.startKeyboardNudge(store);
 
     storeUnsub = store.subscribe(() => {
@@ -73,7 +68,7 @@
         ? reviewState.frameIssues.filter((i) => i && !i.resolved).length
         : 0;
       const sig = `${rt.job.id}|${rt.frameNumber}|${rt.activatedStateID}|${rt.states.length}|${reviewOpenCount}:${reviewFrameOpenCount}`;
-      const p2d = isProj2DEnabled() ? window.__CVAT3DPRO_PROJ2D__ : null;
+      const p2d = window.__CVAT3DPRO_PROJ2D__;
       if (p2d) {
         if (typeof p2d.syncIfDirty === 'function') p2d.syncIfDirty(store);
         else p2d.scheduleRenderAll();
@@ -114,7 +109,7 @@
     } else {
       if (window.__CVAT3DPRO_UI__) window.__CVAT3DPRO_UI__.ensureMounted();
       if (window.__CVAT3DPRO_NUDGE__) window.__CVAT3DPRO_NUDGE__.injectFrontHeaderBadge();
-      if (isProj2DEnabled() && window.__CVAT3DPRO_PROJ2D__) {
+      if (window.__CVAT3DPRO_PROJ2D__) {
         if (typeof window.__CVAT3DPRO_PROJ2D__.syncIfDirty === 'function') window.__CVAT3DPRO_PROJ2D__.syncIfDirty(store);
         else window.__CVAT3DPRO_PROJ2D__.scheduleRenderAll();
       }
@@ -166,8 +161,21 @@
     });
     observer.observe(document.body, { childList: true, subtree: true });
 
+    // SPA route changes: CVAT navigates with history.pushState/replaceState (no popstate), so hook both.
+    ['pushState', 'replaceState'].forEach((fn) => {
+      const orig = window.history && window.history[fn];
+      if (typeof orig !== 'function' || orig.__cvat3dproHooked) return;
+      const hooked = function hookedHistoryFn(...args) {
+        const ret = orig.apply(this, args);
+        setTimeout(evaluateLifecycle, 0);
+        return ret;
+      };
+      hooked.__cvat3dproHooked = true;
+      window.history[fn] = hooked;
+    });
     window.addEventListener('popstate', evaluateLifecycle);
-    window.setInterval(evaluateLifecycle, 1200);
+    // Slow safety net only: DOM observer + store subscription + route hooks do the real work
+    window.setInterval(evaluateLifecycle, 5000);
     evaluateLifecycle();
   }
 

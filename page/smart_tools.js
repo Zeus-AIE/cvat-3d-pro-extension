@@ -552,12 +552,14 @@
       const defaultVal = rt.activatedStateID !== null && rt.activatedStateID !== undefined
         ? String(rt.activatedStateID)
         : '';
-      const raw = window.prompt(
-        'Nhập Tracking ID để đồng bộ L×W×H cho cả track:\n' +
-        '• Nhập ID (VD: 3) để lấy kích thước box #3 ở frame hiện tại\n' +
-        '• Hoặc nhập "ID L W H" (VD: 3 4.5 1.85 1.55) để đặt trực tiếp',
-        defaultVal,
-      );
+      const raw = await B.showDialog({
+        title: '⇄ Đồng bộ kích thước Track',
+        message: 'Nhập Tracking ID để đồng bộ L×W×H cho cả track:\n' +
+          '• Nhập ID (VD: 3) để lấy kích thước box #3 ở frame hiện tại\n' +
+          '• Hoặc nhập "ID L W H" (VD: 3 4.5 1.85 1.55) để đặt trực tiếp',
+        input: { value: defaultVal, placeholder: '3  hoặc  3 4.5 1.85 1.55' },
+        confirmText: 'Đồng bộ',
+      });
       if (raw === null) return null;
       const parsed = M.parseTrackSyncInput(raw);
       if (!parsed) {
@@ -940,9 +942,12 @@
       return 0;
     }
 
-    const ok = window.confirm(
-      `Xác nhận xóa ${victims.length} cuboid nằm ngoài bán kính > ${limitM}m ở frame #${rt.frameNumber}?\n(Có thể hoàn tác bằng Ctrl+Z trên bản hỗ trợ undo)`,
-    );
+    const ok = await B.showDialog({
+      title: `✕ Xóa box ngoài ${limitM}m`,
+      message: `Xóa ${victims.length} cuboid nằm ngoài bán kính > ${limitM}m ở frame #${rt.frameNumber}?\n(Có thể hoàn tác bằng Ctrl+Z trên bản hỗ trợ undo)`,
+      confirmText: `Xóa ${victims.length} box`,
+      danger: true,
+    });
     if (!ok) return 0;
 
     const deleted = await B.deleteCuboidsByClientIDs(

@@ -20,9 +20,14 @@
   const remoteInflight = new Map();
   const remoteFailUntilMap = new Map();
   let remoteBridgeBackoffUntilMs = 0;
+  // Per-frame calib served by the CVAT host itself (custom builds that already paint 2D cuboids)
+  const hostCalibCache = new Map();
+  const hostCalibInflight = new Set();
+  let usingHostCalib = false;
   let calibBridgeUrl = B.CALIB_URL_DEFAULT;
   const hitsByCanvas = new WeakMap();
   const cachedGroundZByGeom = new WeakMap();
+  const cachedObstacleMapByGeom = new WeakMap();
   let rafSyncPending = false;
   let currentStore = null;
   let boundAppearanceListener = false;
@@ -36,7 +41,23 @@
   let activeCamKeysSnapshot = [];
   let lastPromotedSig = '';
   let latestCameraZones = null;
-  const isDisabledOnHost = () => false;
+  let inspectedCamKey = null;
+  let inspectedCamUntilMs = 0;
+  let hoveredCardCamKey = null;
+
+  const normalizeCamKey = (k) => String(k || '').trim().toLowerCase();
+
+  function markInspectedCamera(camKey, durationMs = 6000) {
+    const nk = normalizeCamKey(camKey);
+    inspectedCamKey = nk || null;
+    inspectedCamUntilMs = nk ? Date.now() + Math.max(500, Number(durationMs) || 6000) : 0;
+  }
+
+  function getInspectedCameraKey() {
+    if (hoveredCardCamKey) return hoveredCardCamKey;
+    if (inspectedCamKey && Date.now() < inspectedCamUntilMs) return inspectedCamKey;
+    return null;
+  }
 
   function logProjAction(type, details = {}) {
     const logger = window.__CVAT3DPRO_LOGGER__;
@@ -87,8 +108,6 @@
     setProjMode(next);
     return next;
   }
-
-  const normalizeCamKey = (k) => String(k || '').trim().toLowerCase();
 
   function serializeCamOffsets(map) {
     if (!map || typeof map !== 'object') return '';
@@ -164,7 +183,76 @@
     if (frameFilename && remoteCalibCache.has(frameFilename)) {
       return remoteCalibCache.get(frameFilename);
     }
+    if (frameFilename && hostCalibCache.get(frameFilename)) {
+      usingHostCalib = true;
+      return hostCalibCache.get(frameFilename);
+    }
     return null;
+  }
+
+  function pageHasHostProjection() {
+    try {
+      return Boolean(document.querySelector('canvas.cvat-cuboid-projection-overlay'));
+    } catch {
+      return false;
+    }
+  }
+
+  function hostCalibCandidateUrls(frameFilename) {
+    const clean = String(frameFilename || '').replace(/^\/+/, '');
+    if (!clean) return [];
+    const stem = clean.replace(/\.[^./]+$/, '');
+    const base = stem.split('/').pop();
+    const urls = [];
+    // 1) Reuse the exact calib URL the host page already fetched for this frame
+    try {
+      const perf = window.performance;
+      const entries = perf && typeof perf.getEntriesByType === 'function' ? perf.getEntriesByType('resource') : [];
+      for (const e of entries) {
+        const u = String((e && e.name) || '');
+        const pathOnly = u.split(/[?#]/)[0];
+        if (/calib/i.test(pathOnly) && /\.json$/i.test(pathOnly) && base && pathOnly.endsWith(`/${base}.json`)) {
+          urls.push(u);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    // 2) Conventional host route: /cuboid-calib/<frame path>.json
+    urls.push(`/cuboid-calib/${stem.split('/').map((seg) => encodeURIComponent(seg)).join('/')}.json`);
+    return Array.from(new Set(urls));
+  }
+
+  function probeHostCalib(frameFilename) {
+    if (!frameFilename || hostCalibCache.has(frameFilename) || hostCalibInflight.has(frameFilename)) return;
+    if (typeof window.fetch !== 'function' || !pageHasHostProjection()) return;
+    const urls = hostCalibCandidateUrls(frameFilename);
+    if (!urls.length) return;
+    hostCalibInflight.add(frameFilename);
+    (async () => {
+      for (const url of urls) {
+        try {
+          const resp = await window.fetch(url, { credentials: 'same-origin' });
+          if (!resp || !resp.ok) continue;
+          const parsed = M.parseRawCalibJson(await resp.json());
+          if (parsed && parsed.defaultCameras) return parsed.defaultCameras;
+        } catch {
+          // try next candidate
+        }
+      }
+      return null;
+    })()
+      .then((cams) => {
+        hostCalibCache.set(frameFilename, cams);
+        if (cams) {
+          hoveredClientID = null;
+          lastPromotedSig = '';
+          calibVersion++;
+          renderAllNow();
+          window.dispatchEvent(new CustomEvent('cvat:vf3d-proj-mode', { detail: getProjMode() }));
+        }
+      })
+      .finally(() => hostCalibInflight.delete(frameFilename));
   }
 
   function probeRemoteCalib(frameFilename) {
@@ -320,14 +408,38 @@
     return entry && entry.yaw !== undefined ? M.normalizeYawDeg(Number(entry.yaw) || 0) : 0;
   }
 
+  // Yellow "↻ +20°" pill on a camera card whose 3D zone is turned by ◀/▶, so a forgotten offset is visible at a glance
+  function syncCardYawBadge(card, yawDeg) {
+    if (!card || typeof card.querySelector !== 'function') return;
+    let badge = card.querySelector('.cvat3dpro-cam-yaw-badge');
+    const show = Math.abs(Number(yawDeg) || 0) >= 0.05;
+    if (!show) {
+      if (badge) badge.remove();
+      return;
+    }
+    if (!badge && typeof document.createElement === 'function') {
+      badge = document.createElement('span');
+      badge.className = 'cvat3dpro-cam-yaw-badge';
+      if (typeof card.appendChild === 'function') card.appendChild(badge);
+    }
+    if (!badge) return;
+    const v = Math.round(Number(yawDeg) * 10) / 10;
+    badge.textContent = `↻ ${v > 0 ? '+' : ''}${v}° vùng 3D`;
+    if (typeof badge.setAttribute === 'function') {
+      badge.setAttribute('title', 'Vùng màu & tia FOV 3D của camera này đang bị xoay lệch. Nháy đúp ô số ở tiêu đề ảnh để về 0°.');
+    }
+  }
+
   function syncHeaderControlLabels(mode, calibSource = activeCalibSource) {
     const isActive = mode !== 'off';
     const baseLabel = MODE_LABELS[mode] || '3D+2D';
     const isAuto = calibSource === 'auto360' && isActive;
+    const canNudge = isActive && (calibSource === 'auto360' || calibSource === 'exact');
     const settings = B.getSettings();
     const activeEl = typeof document.activeElement !== 'undefined' ? document.activeElement : null;
     document.querySelectorAll('.cvat3dpro-proj-controls').forEach((grp) => {
       toggleElClass(grp, 'is-auto', isAuto);
+      toggleElClass(grp, 'can-nudge', canNudge);
       const yawInp = typeof grp.querySelector === 'function' ? grp.querySelector('.cvat3dpro-proj-yaw-input') : null;
       if (yawInp) {
         const card = grp.closest ? grp.closest('.cvat-context-image-wrapper') : null;
@@ -337,6 +449,7 @@
         if (activeEl !== yawInp) {
           yawInp.value = String(curYaw);
         }
+        syncCardYawBadge(card, canNudge ? curYaw : 0);
       }
     });
     document.querySelectorAll('.cvat3dpro-proj-toggle').forEach((btn) => {
@@ -378,13 +491,14 @@
       curMap[normKey] = { ...prev, yaw: nextYaw };
     }
     hoveredClientID = null;
+    markInspectedCamera(normKey, 6500);
     B.updateSettings({ auto360CamOffsets: curMap }, { fromSlider: true });
     logProjAction('proj2d_auto_nudge', { camKey: normKey, deltaDeg: M.normalizeYawDeg(nextYaw - prevYaw), yawDeg: nextYaw });
     if (showToast && window.__CVAT3DPRO_SMART__ && typeof window.__CVAT3DPRO_SMART__.notifyToast === 'function') {
       window.__CVAT3DPRO_SMART__.notifyToast(
-        `◎ ${normKey}: bù góc Yaw ${nextYaw > 0 ? '+' : ''}${nextYaw}°`,
+        `◎ ${normKey}: góc nền 3D ${nextYaw > 0 ? '+' : ''}${nextYaw}° (giữ nguyên box 2D)`,
         'info',
-        2000,
+        2200,
       );
     }
   }
@@ -433,7 +547,18 @@
     });
     syncOverlayBounds(origCanvas, overlay);
     if (camKey && card && card.dataset) {
-      card.dataset.cvat3dproCamKey = camKey;
+      card.dataset.cvat3dproCamKey = normalizeCamKey(camKey);
+    }
+    if (!isGallery && card && card.dataset && !card.dataset.cvat3dproHoverBound && typeof card.addEventListener === 'function') {
+      card.dataset.cvat3dproHoverBound = '1';
+      card.addEventListener('pointerenter', () => {
+        const ck = normalizeCamKey(card.dataset && card.dataset.cvat3dproCamKey);
+        if (ck) hoveredCardCamKey = ck;
+      });
+      card.addEventListener('pointerleave', () => {
+        const ck = normalizeCamKey(card.dataset && card.dataset.cvat3dproCamKey);
+        if (!ck || hoveredCardCamKey === ck) hoveredCardCamKey = null;
+      });
     }
 
     if (!isGallery && !origCanvas.dataset.cvat3dproClickBound) {
@@ -491,10 +616,9 @@
     if (!isGallery) {
       const header = findCardHeaderEl(card, origCanvas);
       const ctrlHost = header || card;
-      const hasHostProjOverlay = Boolean(
-        card.querySelector('canvas.cvat-cuboid-projection-overlay')
-        || card.querySelector('.cvat-context-image-proj-controls'),
-      );
+      // Only skip our header controls when the host ships its own header controls (avoid duplicate buttons);
+      // a host-painted overlay alone still gets ◀/▶ yaw nudges + mode toggles for our rings/hit-test layer.
+      const hasHostProjOverlay = Boolean(card.querySelector('.cvat-context-image-proj-controls'));
       const existingCtrl = card.querySelector('.cvat3dpro-proj-controls');
       if (existingCtrl && camKey && existingCtrl.dataset) {
         existingCtrl.dataset.cvat3dproCamKey = camKey;
@@ -502,16 +626,26 @@
       if (ctrlHost && !hasHostProjOverlay && !existingCtrl && !ctrlHost.querySelector('.cvat3dpro-proj-btn')) {
         const group = document.createElement('div');
         group.className = 'cvat3dpro-proj-controls';
-        if (camKey && group.dataset) group.dataset.cvat3dproCamKey = camKey;
+        if (camKey && group.dataset) group.dataset.cvat3dproCamKey = normalizeCamKey(camKey);
 
-        const resolveGroupCamKey = () => (card.dataset && card.dataset.cvat3dproCamKey) || (group.dataset && group.dataset.cvat3dproCamKey) || camKey;
+        const resolveGroupCamKey = () => normalizeCamKey((card.dataset && card.dataset.cvat3dproCamKey) || (group.dataset && group.dataset.cvat3dproCamKey) || camKey);
+        if (typeof group.addEventListener === 'function') {
+          group.addEventListener('pointerenter', () => {
+            const ck = resolveGroupCamKey();
+            if (ck) hoveredCardCamKey = ck;
+          });
+          group.addEventListener('pointerleave', () => {
+            const ck = resolveGroupCamKey();
+            if (!ck || hoveredCardCamKey === ck) hoveredCardCamKey = null;
+          });
+        }
 
         const nudgeLeftBtn = document.createElement('button');
         nudgeLeftBtn.type = 'button';
         nudgeLeftBtn.className = 'cvat3dpro-proj-nudge';
         nudgeLeftBtn.textContent = '◀';
-        nudgeLeftBtn.title = 'Xoay camera Auto 360° sang trái -2° (Shift+Click: -0.5° · Alt+Click: -10°)';
-        nudgeLeftBtn.setAttribute('aria-label', 'Xoay camera Auto 360 sang trái 2 độ');
+        nudgeLeftBtn.title = 'Xoay góc nền 3D của camera này -2° (giữ nguyên box 2D · Shift+Click: -0.5° · Alt+Click: -10°)\nChỉ xoay vùng màu & tia FOV của camera này trên nền 3D — ảnh 2D, vòng cự ly và vùng bấm chọn không đổi. Nháy đúp ô số để về 0°.';
+        nudgeLeftBtn.setAttribute('aria-label', 'Xoay góc nền 3D camera giảm 2 độ');
         nudgeLeftBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           const step = ev.shiftKey ? -0.5 : (ev.altKey ? -10 : -2);
@@ -527,9 +661,15 @@
         yawInput.inputMode = 'decimal';
         yawInput.value = String(getCameraAutoYawOffset(resolveGroupCamKey()));
         yawInput.setAttribute('aria-label', 'Nhập góc bù Yaw cho camera này (độ)');
-        yawInput.title = 'Nhập trực tiếp góc bù Yaw (°) · Enter để chốt · Nháy đúp để về 0°';
+        yawInput.title = 'Nhập góc xoay vùng nền 3D (°) cho camera này (chỉ đổi góc nền, giữ nguyên box 2D) · Enter chốt · Nháy đúp về 0°';
         const stopEv = (ev) => { if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation(); };
         ['pointerdown', 'mousedown', 'click', 'keyup'].forEach((evt) => yawInput.addEventListener(evt, stopEv));
+        yawInput.addEventListener('focus', () => {
+          markInspectedCamera(resolveGroupCamKey(), 60000);
+        });
+        yawInput.addEventListener('blur', () => {
+          markInspectedCamera(resolveGroupCamKey(), 3000);
+        });
         yawInput.addEventListener('keydown', (ev) => {
           stopEv(ev);
           if (ev.key === 'Enter') {
@@ -578,8 +718,8 @@
         nudgeRightBtn.type = 'button';
         nudgeRightBtn.className = 'cvat3dpro-proj-nudge';
         nudgeRightBtn.textContent = '▶';
-        nudgeRightBtn.title = 'Xoay camera Auto 360° sang phải +2° (Shift+Click: +0.5° · Alt+Click: +10°)';
-        nudgeRightBtn.setAttribute('aria-label', 'Xoay camera Auto 360 sang phải 2 độ');
+        nudgeRightBtn.title = 'Xoay góc nền 3D của camera này +2° (giữ nguyên box 2D · Shift+Click: +0.5° · Alt+Click: +10°)\nChỉ xoay vùng màu & tia FOV của camera này trên nền 3D — ảnh 2D, vòng cự ly và vùng bấm chọn không đổi. Nháy đúp ô số để về 0°.';
+        nudgeRightBtn.setAttribute('aria-label', 'Xoay góc nền 3D camera tăng 2 độ');
         nudgeRightBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           const step = ev.shiftKey ? 0.5 : (ev.altKey ? 10 : 2);
@@ -786,10 +926,17 @@
     frameFilename,
     allowAuto360,
     hasHostProj,
+    applyPerCamYaw = false,
   ) {
     const normKey = normalizeCamKey(camKey);
     const exact = exactCamsMap && (normKey || camKey) ? (exactCamsMap[normKey] || exactCamsMap[camKey]) : null;
     if (exact) {
+      // ◀/▶ per-camera yaw also works on real calib: like Auto 360°, it only turns the 3D ground zone / FOV wedge
+      // of this camera (applyPerCamYaw) and never shifts the 2D boxes, rings or hit-test drawn on the image.
+      const perCamYaw = applyPerCamYaw ? getCameraAutoYawOffset(normKey || camKey, settings) : 0;
+      if (perCamYaw && typeof M.rotateCamCalibYaw === 'function') {
+        return { camCal: M.rotateCamCalibYaw(exact, perCamYaw), source: 'exact' };
+      }
       return { camCal: exact, source: 'exact' };
     }
     if (!exactCamsMap && allowAuto360 && !hasHostProj && normKey) {
@@ -806,7 +953,7 @@
         : {};
       const perCam = camOffsets[normKey] || camOffsets[camKey] || {};
       const globalYawOff = Number(settings.auto360YawOffsetDeg) || 0;
-      const perCamYaw = Number(perCam.yaw) || 0;
+      const perCamYaw = applyPerCamYaw ? (Number(perCam.yaw) || 0) : 0;
       const finalAz = M.normalizeYawDeg(spec.azimuthDeg + globalYawOff + perCamYaw);
       const fovDelta = (Number(settings.auto360FovDeg) || 90) - 90;
       const perCamFovDelta = Number(perCam.fov) ? Number(perCam.fov) - 90 : 0;
@@ -1063,6 +1210,7 @@
     let groundZ = -1.73;
     let surface = null;
     let pointCount = 0;
+    let obstacleMap = null;
     try {
       if (
         rt &&
@@ -1070,7 +1218,10 @@
         typeof B.findCanvas3DViewsAndObjects === 'function' &&
         typeof B.findPointsObjectsInScene === 'function'
       ) {
-        const views = B.findCanvas3DViewsAndObjects(rt.canvasInstance);
+        // findCanvas3DViewsAndObjects() returns { views: { perspective, ... }, drawnObjects, cube, ... }.
+        // Reading `.perspective` on the bag itself silently fell back to a flat −1.73 m ground for all 2D rings.
+        const bag = B.findCanvas3DViewsAndObjects(rt.canvasInstance);
+        const views = bag && (bag.views || bag);
         const scene = views && views.perspective && views.perspective.scene;
         const pointsObjs = scene ? B.findPointsObjectsInScene(scene) : [];
         const mainPts = pointsObjs && pointsObjs[0];
@@ -1087,26 +1238,31 @@
             const surf = M.getCachedGroundSurface(posAttr.array);
             if (surf && surf.ok) surface = surf;
           }
+          if (typeof M.buildObstacleRangeMap === 'function') {
+            obstacleMap = cachedObstacleMapByGeom.get(posAttr) || null;
+            if (!obstacleMap) {
+              obstacleMap = M.buildObstacleRangeMap(posAttr.array, groundZ, surface);
+              cachedObstacleMapByGeom.set(posAttr, obstacleMap);
+            }
+          }
         }
       }
     } catch {
       // fallback to default ego ground height (-1.73 m)
     }
-    return { groundZ, surface, pointCount };
+    return { groundZ, surface, pointCount, obstacleMap };
   }
 
   function renderAllNow() {
-    if (isDisabledOnHost()) {
-      stopProjection2D();
-      return;
-    }
     if (!currentStore) return;
     const rt = B.get3DRuntime(currentStore);
     if (!rt) return;
 
+    usingHostCalib = false;
     const exactCamsMap = resolveFrameCalibSync(rt.frameFilename);
     if (!exactCamsMap) {
       probeRemoteCalib(rt.frameFilename);
+      probeHostCalib(rt.frameFilename);
     }
 
     const settings = B.getSettings();
@@ -1175,15 +1331,22 @@
     let activeRanking = null;
     let promotedNow = false;
     const rigCamsByKey = {};
+    const groundZoneCamsByKey = {};
     if (mode !== 'off' && allRigKeys.length > 0) {
       allRigKeys.forEach((ck, i) => {
         const sz = rigImageSizes[ck] || [1920, 1020];
         const rigIdx = rigList.indexOf(ck);
-        const res = resolveCamCalibForKey(
-          ck, rigIdx >= 0 ? rigIdx : i, totalCams, rigList, sz[0], sz[1],
-          exactCamsMap, settings, rt.frameFilename, allowAuto360, false,
+        const effIdx = rigIdx >= 0 ? rigIdx : i;
+        const projRes = resolveCamCalibForKey(
+          ck, effIdx, totalCams, rigList, sz[0], sz[1],
+          exactCamsMap, settings, rt.frameFilename, allowAuto360, false, false,
         );
-        if (res.camCal) rigCamsByKey[ck] = res.camCal;
+        if (projRes.camCal) rigCamsByKey[ck] = projRes.camCal;
+        const zoneRes = resolveCamCalibForKey(
+          ck, effIdx, totalCams, rigList, sz[0], sz[1],
+          exactCamsMap, settings, rt.frameFilename, allowAuto360, false, true,
+        );
+        if (zoneRes.camCal) groundZoneCamsByKey[ck] = zoneRes.camCal;
       });
     }
     if (mode !== 'off' && activeCuboid) {
@@ -1197,8 +1360,13 @@
       clearFallbackCardOrders(mainCards);
     }
 
-    latestCameraZones = (mode !== 'off' && Object.keys(rigCamsByKey).length > 0 && typeof M.buildCameraGroundZones === 'function')
-      ? M.buildCameraGroundZones(rigCamsByKey, activeRanking ? activeRanking.bestCamKey : null)
+    latestCameraZones = (mode !== 'off' && Object.keys(groundZoneCamsByKey).length > 0 && typeof M.buildCameraGroundZones === 'function')
+      ? M.buildCameraGroundZones(
+        groundZoneCamsByKey,
+        activeRanking ? activeRanking.bestCamKey : null,
+        activeRanking ? activeRanking.visibleKeys : [],
+        rigCamsByKey,
+      )
       : null;
 
     const showZoneTags = Boolean(
@@ -1275,13 +1443,13 @@
           settings,
           rt.frameFilename,
           allowAuto360,
-          hasHostProj,
+          false,
         );
         if (res.source === 'exact') usedExact = true;
         else if (res.source === 'auto360') usedAuto360 = true;
 
         if (mode === 'off' || !res.camCal) {
-          const clearControls = !exactCamsMap && (!allowAuto360 || hasHostProj);
+          const clearControls = !exactCamsMap && !allowAuto360;
           clearStaleOverlays(card, clearControls);
           return;
         }
@@ -1305,6 +1473,7 @@
               groundZ: groundInfo.groundZ,
               groundZOffset: Number(settings.rangeRingGroundZOffset) || 0,
               surface: groundInfo.surface,
+              obstacleMap: groundInfo.obstacleMap,
               displayWidth: rectW,
               compact,
               showLabels: !isGallery,
@@ -1325,6 +1494,8 @@
             highlightOutOfRangeM: settings.highlightOutOfRangeM,
             hoveredClientID,
             displayWidth: rectW,
+            // Host already paints these cuboids: we only keep click/double-click/hover hit boxes (+ 2D rings above)
+            hostOverlay: hasHostProj,
           },
         );
         hitsByCanvas.set(overlay, hits);
@@ -1415,7 +1586,6 @@
   }
 
   function syncIfDirty(store) {
-    if (isDisabledOnHost()) return false;
     if (store && !currentStore) currentStore = store;
     const targetStore = store || currentStore;
     if (!targetStore) return false;
@@ -1428,10 +1598,6 @@
   }
 
   function scheduleRenderAll() {
-    if (isDisabledOnHost()) {
-      document.querySelectorAll('.cvat3dpro-proj-controls, .cvat3dpro-proj2d-canvas, .cvat3dpro-proj-btn').forEach((el) => el.remove());
-      return;
-    }
     if (rafSyncPending) return;
     rafSyncPending = true;
     window.requestAnimationFrame(renderAll);
@@ -1538,7 +1704,7 @@
   }
 
   function onCanvasPointerActivity(ev) {
-    if (!currentStore || isDisabledOnHost() || getProjMode() === 'off') return;
+    if (!currentStore || getProjMode() === 'off') return;
     if (ev && ev.type === 'pointermove' && !(ev.buttons > 0)) return;
     const t = ev && ev.target;
     if (
@@ -1551,7 +1717,7 @@
   }
 
   function onSettingsOrModeChanged() {
-    if (!currentStore || isDisabledOnHost()) return;
+    if (!currentStore) return;
     hoveredClientID = null;
     syncIfDirty(currentStore);
   }
@@ -1563,16 +1729,12 @@
     } else {
       livePreviewState = null;
     }
-    if (currentStore && !isDisabledOnHost()) {
+    if (currentStore) {
       syncIfDirty(currentStore);
     }
   }
 
   function startProjection2D(store) {
-    if (isDisabledOnHost()) {
-      stopProjection2D();
-      return;
-    }
     currentStore = store;
     loadCalibConfigFromStorage();
     window.addEventListener(B.SETTINGS_EVENT, onSettingsOrModeChanged);
@@ -1602,6 +1764,9 @@
     activeCamKeysSnapshot = [];
     lastPromotedSig = '';
     latestCameraZones = null;
+    inspectedCamKey = null;
+    inspectedCamUntilMs = 0;
+    hoveredCardCamKey = null;
     clearAllCameraHighlights();
     clearAllCameraZoneTags();
     window.removeEventListener(B.SETTINGS_EVENT, onSettingsOrModeChanged);
@@ -1629,8 +1794,10 @@
     renderAllNow,
     syncIfDirty,
     getCalibSource: () => activeCalibSource,
+    isUsingHostCalib: () => usingHostCalib && activeCalibSource === 'exact',
     getActiveCameraKeys: () => [...activeCamKeysSnapshot],
     getCameraGroundZones: () => latestCameraZones,
+    getInspectedCameraKey,
     getProjMode,
     setProjMode,
     cycleProjMode,

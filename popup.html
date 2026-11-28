@@ -16,8 +16,21 @@
           <div class="sub">3D Point Cloud Annotation Suite</div>
         </div>
       </div>
-      <span class="ver">v2.4</span>
+      <span class="ver">v2.5</span>
     </header>
+
+    <section class="card" id="tabCard">
+      <div class="card-hdr">
+        <span>Tab hiện tại</span>
+        <span id="tabBadge" class="badge badge-wait">...</span>
+      </div>
+      <div id="tabStatus" class="tab-status">Đang kiểm tra...</div>
+      <div class="domain-row">
+        <span id="tabHost" class="hint domain-host"></span>
+        <button id="btnAddDomain" type="button" class="btn-mini" hidden>+ Bật trên trang này</button>
+      </div>
+      <div id="domainList" class="domain-list"></div>
+    </section>
 
     <section class="card">
       <label class="switch-row" for="optEnabled">

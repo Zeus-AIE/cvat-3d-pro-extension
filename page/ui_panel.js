@@ -49,7 +49,11 @@
       if (inp.files && inp.files.length && window.__CVAT3DPRO_PROJ2D__) {
         const res = await window.__CVAT3DPRO_PROJ2D__.importCalibFiles(inp.files);
         if (!res) {
-          window.alert('Không đọc được file calib.json (cần chuẩn { cameras: { T, K, D } } hoặc { calib: { cam_to_velo, cam_intrinsic } }).');
+          B.showDialog({
+            title: 'Không đọc được calib.json',
+            message: 'File cần theo chuẩn { cameras: { T, K, D } }, { cameras: { K, lidar_to_cam, width, height } } hoặc { calib: { cam_to_velo, cam_intrinsic } }.',
+            alertOnly: true,
+          });
         }
         rerenderPanels();
       }
@@ -386,7 +390,10 @@
       }
 
       const calibStatus = document.createElement('span');
-      if (calSum.loaded || calibSrc === 'exact') {
+      if (!calSum.loaded && calibSrc === 'exact' && proj && typeof proj.isUsingHostCalib === 'function' && proj.isUsingHostCalib()) {
+        calibStatus.className = 'cvat3dpro-calib-pill is-exact';
+        calibStatus.textContent = 'Calib host';
+      } else if (calSum.loaded || calibSrc === 'exact') {
         calibStatus.className = 'cvat3dpro-calib-pill is-exact';
         calibStatus.textContent = calSum.seqCount > 0 ? `Calib chuẩn (${calSum.seqCount} seq)` : 'Calib chuẩn';
       } else if (calibSrc === 'host') {
@@ -769,7 +776,13 @@
         mkExpBtn('↓ Frame', 'Xuất chi tiết thời gian & thao tác theo từng frame (CSV)', 'log-export-frames', () => logger && logger.exportFramesCsv()),
         mkExpBtn('🗑', 'Xóa toàn bộ nhật ký làm việc đã lưu', 'log-clear-btn', async () => {
           if (!logger || typeof logger.clearAllLogs !== 'function') return;
-          if (window.confirm('Xác nhận xóa toàn bộ nhật ký thời gian & thao tác đã lưu?')) {
+          const ok = await B.showDialog({
+            title: '🗑 Xóa nhật ký làm việc',
+            message: 'Xóa toàn bộ nhật ký thời gian & thao tác đã lưu? Không thể hoàn tác.',
+            confirmText: 'Xóa',
+            danger: true,
+          });
+          if (ok) {
             await logger.clearAllLogs();
             syncWorklogPanelInPlace();
           }
@@ -1383,7 +1396,18 @@
           ? `F#${snap.currentFrame} (${fmtShort(snap.currentFrameStats ? snap.currentFrameStats.activeMs : 0)})`
           : 'F#--';
         const modeTxt = sess && sess.hostMode === 'online' ? 'Online' : 'Local';
-        jobMeta.textContent = `${jobTxt} · ${modeTxt} · ${frameTxt} · Idle ${snap.idleSecNow || 0}s`;
+        // "Idle Ns" read like idle time was being counted while Active was still ticking: it is really the time since
+        // the last input, measured against the idle threshold.
+        const idleSec = snap.idleSecNow || 0;
+        const limitSec = (snap.config && snap.config.idleThresholdSec) || 60;
+        const idleTxt = ({
+          idle: `Đang nghỉ · ${idleSec}s không thao tác`,
+          away: 'Rời tab',
+          paused: 'Tạm dừng',
+          disabled: 'Tắt ghi log',
+        })[snap.state] || `Chưa thao tác ${idleSec}s / ${limitSec}s`;
+        jobMeta.textContent = `${jobTxt} · ${modeTxt} · ${frameTxt} · ${idleTxt}`;
+        jobMeta.title = `Active chỉ dừng khi không thao tác quá ${limitSec}s (đổi ở ô "Nghỉ") hoặc khi rời tab.`;
       }
 
       const kpiAct = panel.querySelector('[data-role="log-kpi-actions"]');

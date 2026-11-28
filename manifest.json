@@ -1,11 +1,13 @@
 {
   "manifest_version": 3,
   "name": "CVAT 3D Pro",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Precision 3D Point Cloud cuboid annotation suite for CVAT: anti-flicker GPU shader, camera-zoned ground surface, 3D-to-2D projection with 2D range rings, draggable action dock & unlimited/local work-time analytics.",
   "permissions": [
     "storage",
-    "unlimitedStorage"
+    "unlimitedStorage",
+    "activeTab",
+    "scripting"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
@@ -33,7 +35,7 @@
       "matches": [
         "https://app.cvat.ai/*",
         "https://*.cvat.ai/*",
-        "https://*/*",
+        "https://cvat.edufun.ai/*",
         "http://localhost/*",
         "http://127.0.0.1/*"
       ],
@@ -47,7 +49,7 @@
       "matches": [
         "https://app.cvat.ai/*",
         "https://*.cvat.ai/*",
-        "https://*/*",
+        "https://cvat.edufun.ai/*",
         "http://localhost/*",
         "http://127.0.0.1/*"
       ],
@@ -71,5 +73,9 @@
       "run_at": "document_idle",
       "world": "MAIN"
     }
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
   ]
 }

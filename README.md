@@ -62,6 +62,8 @@
 4. Chọn **Load unpacked** (Tải tiện ích đã giải nén) và trỏ vào thư mục `cvat-3d-pro-extension`.
 5. Mở job gán nhãn 3D trên CVAT và tải lại trang (`F5`). Thanh công cụ nhanh sẽ xuất hiện ở phía trên khung 3D, cùng bảng điều khiển **3D Pro** ở cột `Appearance` bên phải.
 
+> **Trang CVAT riêng (domain khác)**: Extension chỉ tự chạy trên `*.cvat.ai`, `cvat.edufun.ai`, `localhost` và `127.0.0.1`. Với CVAT ở domain khác (VD: `https://cvat.congty.vn`, `http://192.168.1.10:8080`), mở trang đó → bấm icon extension → **`+ Bật trên trang này`** → cho phép → tải lại trang (`F5`). Danh sách domain đã bật hiện ngay trong popup (bấm `×` để gỡ). Popup cũng hiển thị trạng thái tab hiện tại: job, số module đang chạy và nguồn calib 2D (`Calib host` / `Calib chuẩn` / `Auto 360°`).
+>
 > **Cập nhật phiên bản mới**: Chạy `git pull` (hoặc giải nén đè phiên bản mới), sau đó vào `chrome://extensions` → bấm **Reload (↻)** trên thẻ **CVAT 3D Pro** rồi tải lại tab CVAT (`F5`).
 
 ---
@@ -165,3 +167,11 @@ Mọi ý kiến đóng góp, yêu cầu bổ sung tính năng hoặc báo lỗi 
 - 🐞 **[Báo lỗi khi sử dụng](https://github.com/Zeus-AIE/cvat-3d-pro-extension/issues/new?template=bug_report.md)** — Gửi mô tả tình huống cùng ảnh chụp màn hình để được hỗ trợ xử lý nhanh.
 - 💬 **[Xem các góp ý & thảo luận hiện có](https://github.com/Zeus-AIE/cvat-3d-pro-extension/issues)** — Theo dõi tiến độ xử lý hoặc bình luận thêm ý kiến của bạn.
 
+
+---
+
+## 7. Phát triển
+
+- **Chạy test**: `node tests/verify_extension.mjs` (tất cả) hoặc `node tests/verify_extension.mjs ground` (chỉ suite có tên chứa `ground`). Các suite nằm trong `tests/suites/*.test.mjs`, dùng chung `tests/_harness.mjs`. GitHub Actions (`.github/workflows/test.yml`) chạy test, kiểm cú pháp và `calib_server.py` mỗi lần push / PR.
+- **Sửa phần toán (`page/shared_math.js`)**: file này được ghép tự động từ các phần theo chủ đề trong `page/math/` (mặt đất, chiếu 2D, vùng camera, công cụ box...). Sửa file trong `page/math/` rồi chạy `node tools/build_math.mjs` để ghép lại; CI báo lỗi nếu quên ghép.
+- **Bảo mật cầu nối**: trang web chỉ đọc được các khóa `cvat3dpro_*`, chỉ ghi được calib & nhật ký; proxy localhost chỉ tới đúng Calib Server đã cấu hình (`/health`, `/api/vf3d/*`).

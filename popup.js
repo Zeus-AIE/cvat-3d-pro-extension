@@ -189,9 +189,27 @@ if (btnExportFramesCsv && LOG_UTILS) {
   });
 }
 
+// Two-step inline confirm (no blocking window.confirm): first click arms the button for 4s, second click deletes.
+let clearArmTimer = null;
+function armClearButton() {
+  btnClearLogs.dataset.armed = '1';
+  btnClearLogs.textContent = 'Bấm lần nữa để xóa';
+  if (clearArmTimer) clearTimeout(clearArmTimer);
+  clearArmTimer = setTimeout(() => {
+    delete btnClearLogs.dataset.armed;
+    btnClearLogs.textContent = 'Xóa';
+  }, 4000);
+}
+
 if (btnClearLogs && LOG_UTILS) {
   btnClearLogs.addEventListener('click', async () => {
-    if (!window.confirm('Xác nhận xóa toàn bộ nhật ký làm việc đã lưu?')) return;
+    if (btnClearLogs.dataset.armed !== '1') {
+      armClearButton();
+      return;
+    }
+    if (clearArmTimer) clearTimeout(clearArmTimer);
+    delete btnClearLogs.dataset.armed;
+    btnClearLogs.textContent = 'Xóa';
     const key = LOG_UTILS.WORKLOG_STORAGE_KEY;
     const data = await chrome.storage.local.get([key]);
     const clean = LOG_UTILS.sanitizeWorklogStore(data[key]);
@@ -202,4 +220,188 @@ if (btnClearLogs && LOG_UTILS) {
   });
 }
 
+// ---- Current tab status + user-added CVAT domains (only run on sites the user enables) ----
+const tabBadge = document.getElementById('tabBadge');
+const tabStatus = document.getElementById('tabStatus');
+const tabHost = document.getElementById('tabHost');
+const btnAddDomain = document.getElementById('btnAddDomain');
+const domainList = document.getElementById('domainList');
+const DOMAINS_KEY = 'cvat3dpro_domains';
+let currentTabOrigin = '';
+
+function originPattern(origin) {
+  return `${origin}/*`;
+}
+
+function scriptIdsFor(origin) {
+  const slug = origin.replace(/[^a-z0-9]+/gi, '_').toLowerCase();
+  return { iso: `cvat3dpro_iso_${slug}`, main: `cvat3dpro_main_${slug}` };
+}
+
+function builtinMatches() {
+  const cs = (chrome.runtime.getManifest().content_scripts || [])[0];
+  return (cs && cs.matches) || [];
+}
+
+function isBuiltinOrigin(origin) {
+  try {
+    const u = new URL(origin);
+    const host = u.hostname;
+    return host === 'localhost' || host === '127.0.0.1' || host === 'cvat.ai' || host.endsWith('.cvat.ai')
+      || builtinMatches().some((m) => m.startsWith(`${u.protocol}//${host}/`));
+  } catch {
+    return false;
+  }
+}
+
+async function registerDomainScripts(origin) {
+  const manifest = chrome.runtime.getManifest();
+  const [isoCs, mainCs] = manifest.content_scripts || [];
+  const ids = scriptIdsFor(origin);
+  const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [ids.iso, ids.main] });
+  if (existing.length) await chrome.scripting.unregisterContentScripts({ ids: existing.map((s) => s.id) });
+  await chrome.scripting.registerContentScripts([
+    { id: ids.iso, matches: [originPattern(origin)], js: isoCs.js, runAt: 'document_idle', world: 'ISOLATED', persistAcrossSessions: true },
+    { id: ids.main, matches: [originPattern(origin)], js: mainCs.js, css: mainCs.css, runAt: 'document_idle', world: 'MAIN', persistAcrossSessions: true },
+  ]);
+}
+
+async function getDomains() {
+  const data = await chrome.storage.local.get([DOMAINS_KEY]);
+  return Array.isArray(data[DOMAINS_KEY]) ? data[DOMAINS_KEY] : [];
+}
+
+async function renderDomainList() {
+  const domains = await getDomains();
+  domainList.textContent = '';
+  domains.forEach((origin) => {
+    const chip = document.createElement('span');
+    chip.className = 'domain-chip';
+    chip.textContent = origin.replace(/^https?:\/\//, '');
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.title = `Ngừng chạy trên ${origin}`;
+    rm.textContent = '×';
+    rm.addEventListener('click', async () => {
+      const ids = scriptIdsFor(origin);
+      try { await chrome.scripting.unregisterContentScripts({ ids: [ids.iso, ids.main] }); } catch { /* not registered */ }
+      try { await chrome.permissions.remove({ origins: [originPattern(origin)] }); } catch { /* ignore */ }
+      const next = (await getDomains()).filter((d) => d !== origin);
+      await chrome.storage.local.set({ [DOMAINS_KEY]: next });
+      renderDomainList();
+      refreshTabStatus();
+    });
+    chip.appendChild(rm);
+    domainList.appendChild(chip);
+  });
+}
+
+function setTabBadge(cls, text) {
+  tabBadge.className = `badge ${cls}`;
+  tabBadge.textContent = text;
+}
+
+function describeCalib(st) {
+  if (st.calibSource === 'exact') return st.usingHostCalib ? 'Calib host' : 'Calib chuẩn';
+  if (st.calibSource === 'auto360') return 'Auto 360°';
+  if (st.calibSource === 'host') return 'Host 2D';
+  return 'Chưa chiếu 2D';
+}
+
+async function refreshTabStatus() {
+  let tab = null;
+  try {
+    [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  } catch {
+    tab = null;
+  }
+  const url = tab && tab.url ? tab.url : '';
+  let origin = '';
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'http:' || u.protocol === 'https:') origin = u.origin;
+  } catch {
+    origin = '';
+  }
+  currentTabOrigin = origin;
+  tabHost.textContent = origin ? origin.replace(/^https?:\/\//, '') : '';
+  if (!origin) {
+    setTabBadge('badge-off', 'N/A');
+    tabStatus.textContent = 'Tab này không phải trang web.';
+    btnAddDomain.hidden = true;
+    return;
+  }
+
+  const domains = await getDomains();
+  const enabledHere = isBuiltinOrigin(origin) || domains.includes(origin);
+  btnAddDomain.hidden = enabledHere;
+
+  let st = null;
+  try {
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      world: 'MAIN',
+      func: () => {
+        const P = window.__CVAT3DPRO_PROJ2D__;
+        const L = window.__CVAT3DPRO_LOGGER__;
+        const mods = Object.keys(window).filter((k) => /^__CVAT3DPRO_[A-Z0-9_]+__$/.test(k));
+        let snap = null;
+        try { snap = L && L.getLiveSnapshot ? L.getLiveSnapshot() : null; } catch { snap = null; }
+        return {
+          installed: Boolean(window.__cvat3dproMainInstalled),
+          modules: mods.length,
+          active: Boolean(document.querySelector('.cvat3dpro-dock, .cvat3dpro-panel')),
+          calibSource: P && P.getCalibSource ? P.getCalibSource() : 'none',
+          usingHostCalib: Boolean(P && P.isUsingHostCalib && P.isUsingHostCalib()),
+          projMode: P && P.getProjMode ? P.getProjMode() : '',
+          jobId: snap && snap.currentSession ? snap.currentSession.jobId : null,
+          logState: snap ? snap.state : '',
+        };
+      },
+    });
+    st = res && res.result;
+  } catch {
+    st = null;
+  }
+
+  if (!st || !st.installed) {
+    setTabBadge('badge-off', enabledHere ? 'Chưa nạp' : 'Tắt');
+    tabStatus.textContent = enabledHere
+      ? 'Extension chưa chạy trên tab này — tải lại trang (F5).'
+      : 'Trang này chưa được bật. Bấm “+ Bật trên trang này” nếu đây là CVAT của bạn.';
+    return;
+  }
+  if (!st.active) {
+    setTabBadge('badge-wait', 'Chờ job 3D');
+    tabStatus.textContent = `Đã nạp ${st.modules} module · mở một job 3D Point Cloud để kích hoạt.`;
+    return;
+  }
+  setTabBadge('badge-ok', 'Đang chạy');
+  const job = st.jobId ? `Job #${st.jobId}` : 'Job 3D';
+  const log = st.logState === 'active' ? 'đang ghi log' : (st.logState || 'log tắt');
+  tabStatus.textContent = `${job} · ${st.modules} module · 2D: ${describeCalib(st)} (${String(st.projMode || '').toUpperCase() || 'OFF'}) · ${log}`;
+}
+
+if (btnAddDomain) {
+  btnAddDomain.addEventListener('click', async () => {
+    const o = currentTabOrigin;
+    if (!o) return;
+    // Must be called directly from the click (user gesture) for Chrome to show the permission prompt
+    const granted = await chrome.permissions.request({ origins: [originPattern(o)] });
+    if (!granted) {
+      tabStatus.textContent = 'Bạn chưa cấp quyền cho trang này.';
+      return;
+    }
+    await registerDomainScripts(o);
+    const domains = await getDomains();
+    if (!domains.includes(o)) domains.push(o);
+    await chrome.storage.local.set({ [DOMAINS_KEY]: domains });
+    tabStatus.textContent = 'Đã bật. Tải lại trang (F5) để extension chạy.';
+    btnAddDomain.hidden = true;
+    renderDomainList();
+  });
+}
+
 init();
+renderDomainList();
+refreshTabStatus();

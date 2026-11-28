@@ -75,9 +75,16 @@ def normalize_calib_payload(raw: dict) -> Dict[str, dict]:
         K = to_matrix_3x3(cam_data.get("K") or cam_data.get("cam_intrinsic"))
         if not K:
             continue
-        T = to_matrix_4x4(cam_data.get("T"))
-        if not T and cam_data.get("cam_to_velo"):
-            ctv = to_matrix_4x4(cam_data.get("cam_to_velo"))
+        # T = LiDAR -> camera. Accept it directly (T / lidar_to_cam / velo_to_cam) or invert cam_to_velo / cam_to_lidar.
+        T = to_matrix_4x4(
+            cam_data.get("T")
+            or cam_data.get("lidar_to_cam")
+            or cam_data.get("velo_to_cam")
+            or cam_data.get("lidar2cam")
+        )
+        if not T:
+            ctv_raw = cam_data.get("cam_to_velo") or cam_data.get("cam_to_lidar")
+            ctv = to_matrix_4x4(ctv_raw) if ctv_raw else None
             if ctv:
                 T = invert_rigid_4x4(ctv)
         if not T:
@@ -88,7 +95,13 @@ def normalize_calib_payload(raw: dict) -> Dict[str, dict]:
         while len(D) < 5:
             D.append(0.0)
 
-        sz_raw = cam_data.get("size") or cam_data.get("image_size") or meta_size
+        wh = None
+        try:
+            if float(cam_data.get("width") or 0) > 0 and float(cam_data.get("height") or 0) > 0:
+                wh = [cam_data["width"], cam_data["height"]]
+        except (TypeError, ValueError):
+            wh = None
+        sz_raw = cam_data.get("size") or cam_data.get("image_size") or wh or meta_size
         size = [max(1, int(sz_raw[0])), max(1, int(sz_raw[1]))]
         r2max = cam_data.get("r2max")
         if r2max is None:

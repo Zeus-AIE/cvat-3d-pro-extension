@@ -226,6 +226,169 @@
     ctx.restore();
   }
 
+  function drawCameraFovRaysOn3D(ctx, viewMat, projMat, width, height, groundZ, groundSurface, settings, isTopView = false) {
+    const projApi = window.__CVAT3DPRO_PROJ2D__;
+    const zoneData = projApi && typeof projApi.getCameraGroundZones === 'function'
+      ? projApi.getCameraGroundZones()
+      : null;
+    if (!zoneData || !zoneData.byCamKey) return 0;
+
+    const inspectedKey = projApi && typeof projApi.getInspectedCameraKey === 'function'
+      ? String(projApi.getInspectedCameraKey() || '').trim().toLowerCase()
+      : '';
+    const zonesOn = Boolean(settings && settings.showGroundPlane && settings.groundCameraZones !== false);
+    if (!zonesOn && !inspectedKey) return 0;
+
+    const orderedKeys = [];
+    if (zonesOn && Array.isArray(zoneData.visibleCamKeys)) {
+      for (const rawK of zoneData.visibleCamKeys) {
+        const k = String(rawK || '').trim().toLowerCase();
+        if (k && zoneData.byCamKey[k] && !orderedKeys.includes(k)) {
+          orderedKeys.push(k);
+        }
+        if (orderedKeys.length >= 3) break;
+      }
+    }
+    if (inspectedKey && zoneData.byCamKey[inspectedKey]) {
+      const filtered = orderedKeys.filter((k) => k !== inspectedKey);
+      orderedKeys.length = 0;
+      orderedKeys.push(...filtered, inspectedKey);
+    }
+    if (!orderedKeys.length) return 0;
+
+    const zOff = Number(settings && settings.rangeRingGroundZOffset) || 0;
+    const raysSteps = 10;
+    const arcSteps = 14;
+    let drawnCones = 0;
+
+    ctx.save();
+    for (const key of orderedKeys) {
+      const s = zoneData.byCamKey[key];
+      if (!s) continue;
+      const isInspected = Boolean(inspectedKey && key === inspectedKey);
+      const isPrimary = Boolean(zoneData.activeCamKey && key === zoneData.activeCamKey);
+      // Rays follow the ground zone azimuth (incl. ◀/▶ per-camera yaw) so wedge and colored zone always turn together
+      const fovAzRad = Number.isFinite(s.azRad) ? s.azRad : s.projAzRad;
+      const ox = Number.isFinite(s.originX) ? s.originX : (Number(s.projOriginX) || 0);
+      const oy = Number.isFinite(s.originY) ? s.originY : (Number(s.projOriginY) || 0);
+      const halfL = Number.isFinite(s.halfFovLeftRad) ? s.halfFovLeftRad : s.halfFovRad;
+      const halfR = Number.isFinite(s.halfFovRightRad) ? s.halfFovRightRad : s.halfFovRad;
+      const angLeft = fovAzRad + halfL;
+      const angRight = fovAzRad - halfR;
+      const maxR = isTopView ? 56.0 : 52.0;
+
+      const buildRayScreenSegments = (angRad) => {
+        const segs = [];
+        const ca = Math.cos(angRad);
+        const sa = Math.sin(angRad);
+        let prevPt = null;
+        for (let i = 0; i <= raysSteps; i++) {
+          const r = 1.6 + ((maxR - 1.6) * i) / raysSteps;
+          const wx = ox + ca * r;
+          const wy = oy + sa * r;
+          const wz = (groundSurface ? M.sampleGroundSurfaceZ(groundSurface, wx, wy, groundZ) : groundZ) + zOff + 0.06;
+          const pt = [wx, wy, wz];
+          if (prevPt) {
+            const seg = M.clipSegmentNearPlane(viewMat, projMat, width, height, prevPt, pt);
+            if (seg) segs.push(seg);
+          }
+          prevPt = pt;
+        }
+        return segs;
+      };
+
+      const raySegs = [...buildRayScreenSegments(angLeft), ...buildRayScreenSegments(angRight)];
+      const rArc = isInspected ? 28.0 : (isPrimary ? 24.0 : 20.0);
+      const arcSegs = [];
+      let prevArc = null;
+      for (let i = 0; i <= arcSteps; i++) {
+        const ang = angRight + ((angLeft - angRight) * i) / arcSteps;
+        const wx = ox + Math.cos(ang) * rArc;
+        const wy = oy + Math.sin(ang) * rArc;
+        const wz = (groundSurface ? M.sampleGroundSurfaceZ(groundSurface, wx, wy, groundZ) : groundZ) + zOff + 0.06;
+        const pt = [wx, wy, wz];
+        if (prevArc) {
+          const seg = M.clipSegmentNearPlane(viewMat, projMat, width, height, prevArc, pt);
+          if (seg) arcSegs.push(seg);
+        }
+        prevArc = pt;
+      }
+
+      if (!raySegs.length && !arcSegs.length) continue;
+      drawnCones++;
+
+      const strokeSegList = (segs) => {
+        ctx.beginPath();
+        for (const seg of segs) {
+          ctx.moveTo(seg[0], seg[1]);
+          ctx.lineTo(seg[2], seg[3]);
+        }
+        ctx.stroke();
+      };
+
+      // Dark contrast casing under both boundary rays & FOV arc
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(9, 14, 26, 0.72)';
+      ctx.lineWidth = (isInspected ? 2.4 : 1.7) + 2.0;
+      if (raySegs.length) strokeSegList(raySegs);
+      if (arcSegs.length) strokeSegList(arcSegs);
+
+      // Colored dashed FOV boundary rays + arc
+      if (typeof ctx.setLineDash === 'function') {
+        ctx.setLineDash(isInspected ? [9, 5] : [6, 5]);
+      }
+      ctx.strokeStyle = s.color || '#38bdf8';
+      ctx.lineWidth = isInspected ? 2.4 : 1.7;
+      if (raySegs.length) strokeSegList(raySegs);
+      if (arcSegs.length) {
+        const prevAlpha = ctx.globalAlpha;
+        ctx.globalAlpha = 0.78;
+        strokeSegList(arcSegs);
+        ctx.globalAlpha = prevAlpha;
+      }
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+
+      // Compact FOV degree pill along mid-arc (or fallback along left/right ray)
+      let labelPos = null;
+      const midW = [
+        ox + Math.cos(fovAzRad) * rArc,
+        oy + Math.sin(fovAzRad) * rArc,
+        (groundSurface ? M.sampleGroundSurfaceZ(groundSurface, ox + Math.cos(fovAzRad) * rArc, oy + Math.sin(fovAzRad) * rArc, groundZ) : groundZ) + zOff + 0.09,
+      ];
+      const pMid = M.projectWorldToScreen(viewMat, projMat, width, height, midW[0], midW[1], midW[2]);
+      if (pMid && pMid[0] >= 42 && pMid[0] <= width - 42 && pMid[1] >= 18 && pMid[1] <= height - 18) {
+        labelPos = pMid;
+      } else if (arcSegs.length) {
+        const midSeg = arcSegs[Math.floor(arcSegs.length * 0.5)];
+        labelPos = [(midSeg[0] + midSeg[2]) * 0.5, (midSeg[1] + midSeg[3]) * 0.5];
+      }
+
+      if (labelPos) {
+        const fovTxt = (isInspected || isPrimary)
+          ? `${s.shortLabel} FOV ${s.fovDeg || ''}°`
+          : `${s.shortLabel} FOV`;
+        ctx.font = '700 9.5px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const tw = typeof ctx.measureText === 'function' ? ctx.measureText(fovTxt).width : fovTxt.length * 5.8;
+        const bw = Math.ceil(tw + 12);
+        const bh = 16;
+        const bx = Math.max(4, Math.min(width - bw - 4, labelPos[0] - bw * 0.5));
+        const by = Math.max(4, Math.min(height - bh - 4, labelPos[1] - bh * 0.5));
+        drawRoundedRect(ctx, bx, by, bw, bh, 4);
+        ctx.fillStyle = isInspected ? 'rgba(9, 14, 26, 0.92)' : 'rgba(9, 14, 26, 0.80)';
+        ctx.fill();
+        ctx.lineWidth = isInspected ? 1.5 : 1.1;
+        ctx.strokeStyle = s.color || '#38bdf8';
+        ctx.stroke();
+        ctx.fillStyle = s.color || '#f8fafc';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(fovTxt, bx + bw * 0.5, by + bh * 0.5 + 0.5);
+      }
+    }
+    ctx.restore();
+    return drawnCones;
+  }
+
   function drawRoundedRect(ctx, x, y, width, height, radius) {
     const r = Math.min(radius, width * 0.5, height * 0.5);
     ctx.beginPath();
@@ -814,6 +977,7 @@
           drawRingsAndCrosshair(ctx, viewMat, projMat, width, height, groundZ, settings, false);
         }
         drawCameraZoneLabelsOn3D(ctx, viewMat, projMat, width, height, groundZ, groundSurface, settings, false);
+        drawCameraFovRaysOn3D(ctx, viewMat, projMat, width, height, groundZ, groundSurface, settings, false);
         drawSpawnLandingAssist(ctx, viewMat, projMat, width, height, groundSurface, settings);
         drawCuboidShapeStyles(ctx, viewMat, projMat, width, height, cuboids, settings, qaHighlightId);
         drawSunkenCuboidsOverlay(ctx, viewMat, projMat, width, height, cuboids, groundSurface, groundZ, settings, false);
@@ -823,7 +987,9 @@
     }
 
     const showTopCamZones = Boolean(settings.showGroundPlane && settings.groundCameraZones !== false);
-    if (views.top && views.top.camera && (!host.hasRangeRings || showTopCamZones)) {
+    const projApiTop = window.__CVAT3DPRO_PROJ2D__;
+    const hasInspectedTop = Boolean(projApiTop && typeof projApiTop.getInspectedCameraKey === 'function' && projApiTop.getInspectedCameraKey());
+    if (views.top && views.top.camera && (!host.hasRangeRings || showTopCamZones || hasInspectedTop)) {
       const topTarget = ensureHudCanvasForView(views.top, '.cvat-canvas3d-topview', 'cvat3dpro-hud-top');
       if (topTarget) {
         hudCanvasTop = topTarget.canvas;
@@ -843,6 +1009,7 @@
           if (showTopCamZones) {
             drawCameraZoneLabelsOn3D(ctx, viewMat, projMat, width, height, groundZ, groundSurface, settings, true);
           }
+          drawCameraFovRaysOn3D(ctx, viewMat, projMat, width, height, groundZ, groundSurface, settings, true);
           ctx.restore();
         }
       }
@@ -971,5 +1138,6 @@
     startOverlay3DHud,
     stopOverlay3DHud,
     drawSpawnLandingAssist,
+    drawCameraFovRaysOn3D,
   };
 })();

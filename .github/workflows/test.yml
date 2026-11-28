@@ -1,0 +1,36 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Syntax check (extension JS)
+        run: for f in *.js page/*.js; do node --check "$f"; done
+
+      - name: shared_math.js is rebuilt from page/math partials
+        run: node tools/build_math.mjs --check
+
+      - name: Python calib/worklog server compiles
+        run: python -m py_compile tools/calib_server.py
+
+      - name: Unit & integration tests
+        run: node tests/verify_extension.mjs

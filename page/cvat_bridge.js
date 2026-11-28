@@ -956,7 +956,99 @@
     };
   }
 
+  /**
+   * Non-blocking in-page dialog replacing window.confirm / prompt / alert (those freeze the whole CVAT tab).
+   * Resolves: confirm → true/false, prompt (opts.input) → string | null, alert (opts.alertOnly) → true.
+   * Keystrokes inside never reach CVAT / 3D Pro shortcuts.
+   */
+  let openDialogEl = null;
+  function showDialog(opts = {}) {
+    return new Promise((resolve) => {
+      if (typeof document === 'undefined' || !document.body) {
+        resolve(opts.input ? null : false);
+        return;
+      }
+      if (openDialogEl) {
+        try { openDialogEl.__cvat3dproClose(null); } catch { /* ignore */ }
+      }
+      const overlay = document.createElement('div');
+      overlay.className = 'cvat3dpro-modal-overlay';
+      const box = document.createElement('div');
+      box.className = `cvat3dpro-modal${opts.danger ? ' is-danger' : ''}`;
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+
+      const title = document.createElement('div');
+      title.className = 'cvat3dpro-modal-title';
+      title.textContent = opts.title || 'CVAT 3D Pro';
+      const msg = document.createElement('div');
+      msg.className = 'cvat3dpro-modal-msg';
+      msg.textContent = opts.message || '';
+      box.append(title, msg);
+
+      let input = null;
+      if (opts.input) {
+        input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'cvat3dpro-modal-input';
+        input.value = opts.input.value || '';
+        input.placeholder = opts.input.placeholder || '';
+        box.appendChild(input);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'cvat3dpro-modal-actions';
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'cvat3dpro-modal-ok';
+      okBtn.textContent = opts.confirmText || 'OK';
+      if (!opts.alertOnly) {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'cvat3dpro-modal-cancel';
+        cancelBtn.textContent = opts.cancelText || 'Hủy';
+        cancelBtn.addEventListener('click', () => close(input ? null : false));
+        actions.appendChild(cancelBtn);
+      }
+      actions.appendChild(okBtn);
+      box.appendChild(actions);
+      overlay.appendChild(box);
+
+      let done = false;
+      function close(result) {
+        if (done) return;
+        done = true;
+        overlay.remove();
+        if (openDialogEl === overlay) openDialogEl = null;
+        resolve(result);
+      }
+      overlay.__cvat3dproClose = close;
+      okBtn.addEventListener('click', () => close(input ? input.value : true));
+      overlay.addEventListener('mousedown', (ev) => {
+        if (ev.target === overlay) close(input ? null : (opts.alertOnly ? true : false));
+      });
+      overlay.addEventListener('keydown', (ev) => {
+        ev.stopPropagation();
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          close(input ? null : (opts.alertOnly ? true : false));
+        } else if (ev.key === 'Enter') {
+          ev.preventDefault();
+          close(input ? input.value : true);
+        }
+      });
+      ['keyup', 'keypress'].forEach((t) => overlay.addEventListener(t, (ev) => ev.stopPropagation()));
+
+      document.body.appendChild(overlay);
+      openDialogEl = overlay;
+      setTimeout(() => {
+        try { (input || okBtn).focus(); if (input) input.select(); } catch { /* ignore */ }
+      }, 0);
+    });
+  }
+
   window.__CVAT3DPRO_BRIDGE__ = {
+    showDialog,
     SETTINGS_STORAGE_KEY,
     SETTINGS_EVENT,
     CALIB_MEM_KEY,

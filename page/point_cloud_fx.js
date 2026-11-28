@@ -376,8 +376,9 @@ if (uHighlightOn > 0.5) {
         const s = sectors[i];
         geomArr[base] = s.cosAz;
         geomArr[base + 1] = s.sinAz;
-        geomArr[base + 2] = s.halfFovRad;
-        geomArr[base + 3] = 0.0;
+        // z = CCW (left) half-FOV, w = CW (right) half-FOV → shader splits zones midway between facing FOV edges
+        geomArr[base + 2] = Number.isFinite(s.halfFovLeftRad) ? s.halfFovLeftRad : s.halfFovRad;
+        geomArr[base + 3] = Number.isFinite(s.halfFovRightRad) ? s.halfFovRightRad : s.halfFovRad;
         colArr[base] = s.r01;
         colArr[base + 1] = s.g01;
         colArr[base + 2] = s.b01;
@@ -524,29 +525,32 @@ if (uGroundColorMode > 1.5 && uGroundColorMode < 2.5) {
   groundBaseRgb = mix(groundBaseRgb, rC4, smoothstep(0.75, 1.0, rt));
 } else if (uGroundColorMode > 0.5 && uCamZonesOn > 0.5 && uCamZoneCount > 0.5 && rDist > 1.25) {
   vec2 gDir = vC3pGPos.xy / rDist;
-  float bestDot = -2.0;
-  float secondDot = -2.0;
+  float bestScore = 99.0;
+  float secondScore = 99.0;
+  float ang1 = 3.14159;
   vec3 bestZoneCol = groundBaseRgb;
   float bestHalfFov = 1.0;
   float bestActive = 0.0;
   for (int i = 0; i < 8; i++) {
     if (float(i) < uCamZoneCount - 0.5) {
       vec4 zGeom = uCamZoneGeom[i];
-      float d = dot(gDir, zGeom.xy);
-      if (d > bestDot) {
-        secondDot = bestDot;
-        bestDot = d;
+      float zAng = acos(clamp(dot(gDir, zGeom.xy), -1.0, 1.0));
+      float zHalf = (zGeom.x * gDir.y - zGeom.y * gDir.x) >= 0.0 ? zGeom.z : zGeom.w;
+      float zScore = zAng - zHalf;
+      if (zScore < bestScore) {
+        secondScore = bestScore;
+        bestScore = zScore;
+        ang1 = zAng;
         bestZoneCol = uCamZoneCol[i].rgb;
-        bestHalfFov = zGeom.z;
+        bestHalfFov = zHalf;
         bestActive = uCamZoneCol[i].a;
-      } else if (d > secondDot) {
-        secondDot = d;
+      } else if (zScore < secondScore) {
+        secondScore = zScore;
       }
     }
   }
-  float ang1 = acos(clamp(bestDot, -1.0, 1.0));
-  float ang2 = uCamZoneCount > 1.5 ? acos(clamp(secondDot, -1.0, 1.0)) : 3.14159;
-  float boundDistM = (ang2 - ang1) * 0.5 * rDist;
+  float scoreGap = uCamZoneCount > 1.5 ? (secondScore - bestScore) : 3.14159;
+  float boundDistM = scoreGap * 0.5 * rDist;
   zoneSepLine = (1.0 - smoothstep(0.04, 0.22, boundDistM)) * step(1.6, rDist);
   float inFovGain = mix(0.68, 1.0, 1.0 - smoothstep(bestHalfFov - 0.05, bestHalfFov + 0.08, ang1));
   groundBaseRgb = mix(bestZoneCol * inFovGain, vec3(1.0), bestActive * 0.16);
